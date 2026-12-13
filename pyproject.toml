@@ -1,0 +1,6 @@
+[project]
+name = "pandemonium-harness"
+version = "0.0.1"
+description = "The house's own harness: Claude Agent SDK panes with eviction by reincarnation"
+requires-python = ">=3.10"
+dependencies = ["claude-agent-sdk==0.2.193", "daedalus"]
