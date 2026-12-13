@@ -31,6 +31,7 @@ class Worker:
         self.out = out or sys.stdout.buffer
         self.waiting: dict = {}  # pid -> future
         self.current: str | None = None
+        self.gate_why: dict = {}  # tool_use_id -> why the permission layer sent it to a person
 
     def emit(self, **ev) -> None:
         self.out.write(wire.dumps(ev))
@@ -41,7 +42,9 @@ class Worker:
         pid = uuid.uuid4().hex[:12]
         fut = asyncio.get_running_loop().create_future()
         self.waiting[pid] = fut
-        self.emit(ev="perm", pid=pid, id=self.current, tool=tool_name, input=tool_input)
+        why = self.gate_why.pop(getattr(context, "tool_use_id", None), None)
+        self.emit(ev="perm", pid=pid, id=self.current, tool=tool_name, input=tool_input,
+                  **({"why": why} if why else {}))
         try:
             ans = await fut
         finally:
@@ -49,6 +52,21 @@ class Worker:
         if ans.get("allow"):
             return PermissionResultAllow()
         return PermissionResultDeny(message=ans.get("why") or "A person declined this tool call.")
+
+    async def pre_tool(self, hook_input, tool_use_id, context):
+        """The permission layer (policy.py), before Claude Code's own rules. The policy is reread on every
+        call, so a person's edit applies at once."""
+        from . import policy
+        tool, tool_input = hook_input.get("tool_name", ""), hook_input.get("tool_input") or {}
+        decision, why = policy.decide(tool, tool_input, policy.load(self.name), self.spec["cwd"])
+        if decision is None:
+            return {}
+        if decision != "allow":
+            self.emit(ev="policy", id=self.current, tool=tool, decision=decision, why=why)
+        if decision == "ask":
+            self.gate_why[hook_input.get("tool_use_id") or tool_use_id] = why
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                       "permissionDecisionReason": f"Pandemonium: {why}"}}
 
     def make_pane(self):
         from .pane import Pane
@@ -76,7 +94,9 @@ class Worker:
                 "pointers: load one only if the user raises it.]\n\n" + (table or "(no pages)"))
 
     async def run(self, reader) -> None:
+        from claude_agent_sdk import HookMatcher
         pane = self.make_pane()
+        pane.hooks = {"PreToolUse": [HookMatcher(matcher=None, hooks=[self.pre_tool])]}
         pane.seed = self.renewal_seed(pane.cfg)
         asks: asyncio.Queue = asyncio.Queue()
 

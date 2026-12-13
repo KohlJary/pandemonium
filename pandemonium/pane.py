@@ -60,10 +60,13 @@ class Pane:
         self.client: ClaudeSDKClient | None = None
         self.lives: list = []  # [{"from": sid, "to": sid, "left": [handles], "fork_at": uuid}]
         self.dropped_auth = use_plan_login() if plan_login else []
+        self.hooks: dict | None = None  # SDK hooks, e.g. the permission layer's PreToolUse
 
     def _options(self, **kw) -> ClaudeAgentOptions:
         if self.persona:
             kw.setdefault("system_prompt", {"type": "preset", "preset": "claude_code", "append": self.persona})
+        if self.hooks:
+            kw.setdefault("hooks", self.hooks)
         return ClaudeAgentOptions(cwd=self.cwd, model=self.model, can_use_tool=self.can_use_tool,
                                   setting_sources=self.setting_sources, **kw)
 

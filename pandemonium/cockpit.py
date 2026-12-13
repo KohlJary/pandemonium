@@ -108,7 +108,8 @@ def make_app():
             for p in self.perms:
                 shown = p.get("input")
                 shown = shown if isinstance(shown, str) else json.dumps(shown)
-                item = ListItem(Label(f"{p.get('name')} {p.get('tool')} {shown[:80]}"))
+                why = f"[{p['why']}] " if p.get("why") else ""
+                item = ListItem(Label(f"{p.get('name')} {why}{p.get('tool')} {shown[:80]}"))
                 item.pid = p["pid"]
                 lv.append(item)
             lv.border_title = f"waiting on you ({len(self.perms)})"
@@ -156,7 +157,10 @@ def make_app():
             elif kind == "tool":
                 self.say(name, f"· {ev.get('tool')} {ev.get('input') or ''}")
             elif kind == "perm":
-                self.say(name, f"? {ev.get('tool')} is waiting on you (a / d)")
+                why = f" ({ev['why']})" if ev.get("why") else ""
+                self.say(name, f"? {ev.get('tool')} is waiting on you{why} (a / d)")
+            elif kind == "policy" and ev.get("decision") == "deny":
+                self.say(name, f"⛔ {ev.get('tool')} refused: {ev.get('why')}")
                 self.refresh_perms()
             elif kind == "answered":
                 self.refresh_perms()

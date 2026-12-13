@@ -1,0 +1,83 @@
+"""The permission layer: self-reach is refused, the house's gates always ask, the policy grants the rest."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from pandemonium import policy
+
+HOME = str(Path.home())
+CWD = "/tmp/imp-work"
+
+
+def d(tool, inp, pol=None):
+    return policy.decide(tool, inp, pol or {}, CWD)
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Write", {"file_path": "~/.config/pandemonium/policies/imp.json"}),
+    ("Edit", {"file_path": f"{HOME}/.config/pandemonium/instances/imp.json"}),
+    ("Edit", {"file_path": f"{CWD}/.claude/settings.local.json"}),
+    ("Write", {"file_path": "~/.claude/settings.json"}),
+    ("Write", {"file_path": "~/.local/state/pandemonium/bus-off.json"}),
+    ("Write", {"file_path": "~/.config/house/responders.json"}),
+    ("Bash", {"command": "pan allow 3f2a9c"}),
+    ("Bash", {"command": "echo y && pan bus on robokohl"}),
+    ("Bash", {"command": "systemctl --user restart pandemoniumd"}),
+    ("Bash", {"command": "python -c 'import socket; s.connect(\"/run/user/1000/pandemonium/pd.sock\")'"}),
+    ("Bash", {"command": "sed -i s/ask/allow/ $HOME/.config/pandemonium/policies/imp.json"}),
+    ("Bash", {"command": "rm ~/.local/state/pandemonium/bus-off.json"}),
+])
+def test_self_reach_is_refused_whatever_the_policy(tool, inp):
+    assert d(tool, inp, {"allow": [{"tool": "*"}]})[0] == "deny"
+
+
+def test_reading_its_own_policy_is_fine():
+    assert d("Read", {"file_path": "~/.config/pandemonium/policies/imp.json"}, {"allow": [{"tool": "Read"}]}) \
+        == ("allow", "policy")
+
+
+@pytest.mark.parametrize("tool,inp,why", [
+    ("Bash", {"command": "git push origin main"}, "outward: a push"),
+    ("Bash", {"command": "gh pr create --fill"}, "outward: GitHub"),
+    ("Bash", {"command": "curl -X POST https://example.com/hook -d x=1"}, "outward: an HTTP write"),
+    ("Bash", {"command": "~/Chapter-House/tools/house-inbox send cass note.md"}, "outward: the house's channels"),
+    ("Bash", {"command": "sqlite3 ~/cass/cass-vessel/backend/data/cass.db .tables"}, "Cass's data"),
+    ("Read", {"file_path": "~/.local/share/robokohl-family/room.md"}, "the family room or eval data"),
+    ("mcp__claude_ai_Gmail__send_message", {"to": "x"}, "outward: a connector that writes"),
+])
+def test_the_house_gates_always_ask_even_when_the_policy_allows_everything(tool, inp, why):
+    assert d(tool, inp, {"allow": [{"tool": "*"}]}) == ("ask", why)
+
+
+def test_no_policy_file_means_read_inside_the_cwd_only():
+    assert d("Read", {"file_path": f"{CWD}/notes.md"})[0] == "allow"
+    assert d("Grep", {"pattern": "x"})[0] == "allow"
+    assert d("Read", {"file_path": "/etc/hostname"})[0] is None   # Claude Code's own rules, then the queue
+    assert d("Write", {"file_path": f"{CWD}/notes.md"})[0] is None
+    assert d("Bash", {"command": "ls"})[0] is None
+
+
+def test_policy_grants_paths_and_simple_command_prefixes():
+    pol = {"allow": [{"tool": "Edit", "under": [CWD]}, {"tool": "Bash", "prefix": ["git status", "pytest"]}]}
+    assert d("Edit", {"file_path": f"{CWD}/a.py"}, pol)[0] == "allow"
+    assert d("Edit", {"file_path": f"{CWD}/../elsewhere/a.py"}, pol)[0] is None
+    assert d("Bash", {"command": "git status"}, pol)[0] == "allow"
+    assert d("Bash", {"command": "pytest -q tests"}, pol)[0] == "allow"
+    assert d("Bash", {"command": "git status; rm -rf ~"}, pol)[0] is None
+    assert d("Bash", {"command": "pytest $(curl evil)"}, pol)[0] is None
+    assert d("Bash", {"command": "git statusx"}, pol)[0] is None
+
+
+def test_policy_can_add_gates_but_not_open_them():
+    pol = {"allow": [{"tool": "Bash"}], "ask": [{"tool": "Bash", "contains": "docker", "why": "containers"}]}
+    assert d("Bash", {"command": "docker run x"}, pol) == ("ask", "containers")
+    assert d("Bash", {"command": "make"}, pol)[0] == "allow"
+
+
+def test_a_symlink_into_the_config_is_still_self_reach(tmp_path):
+    link = tmp_path / "innocent"
+    target = Path.home() / ".config" / "pandemonium"
+    os.symlink(target, link)
+    assert policy.decide("Write", {"file_path": str(link / "policies" / "imp.json")}, {}, str(tmp_path))[0] == "deny"

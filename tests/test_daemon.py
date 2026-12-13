@@ -200,3 +200,25 @@ def test_an_open_watch_does_not_stall_shutdown(env):
         assert wire.loads(await r.readline()) == {"ok": True}
         await asyncio.wait_for(down(sup, task), 3)
     run(go())
+
+
+def test_a_process_inside_an_instance_cannot_answer_the_queue(env):
+    async def go():
+        sup, task = await up(env)
+        try:
+            buf = io.StringIO()
+            assert await asyncio.to_thread(cli.ask, "imp", "hi", buf, False) == 0
+            me = os.getpid()
+            sup.instances["imp"].proc.pid  # running
+            assert sup.worker_of(me) is None
+            assert sup.worker_of(sup.instances["imp"].proc.pid) == "imp"
+            # a grandchild of the worker counts too: pretend our own pid's parent chain reaches it
+            real = sup.worker_of
+            sup.worker_of = lambda pid: "imp"
+            r = await asyncio.to_thread(cli.one, {"op": "answer", "pid": "x", "allow": True})
+            assert r == {"ok": False, "error": "refused: this request comes from inside an instance"}
+            assert (await asyncio.to_thread(cli.one, {"op": "ls"}))["ok"]
+            sup.worker_of = real
+        finally:
+            await down(sup, task)
+    run(go())

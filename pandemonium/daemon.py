@@ -28,6 +28,7 @@ import struct
 import sys
 import time
 import uuid
+from pathlib import Path
 
 from . import bus, owners, registry, wire
 
@@ -127,7 +128,8 @@ class Instance:
                                         **({"persona_hash": ev["persona_hash"]} if ev.get("persona_hash") else {}))
             elif kind == "perm":
                 self.sup.perm_opened(self.name, ev)
-            log(self.name, op=kind, id=ev.get("id"), tool=ev.get("tool"),
+            log(self.name, op=kind, id=ev.get("id"), tool=ev.get("tool"), decision=ev.get("decision"),
+                why=ev.get("why") if kind in ("policy", "perm") else None,
                 chars=len(ev.get("reply") or ev.get("text") or "") or None, left=ev.get("left"))
             self.sup.broadcast(ev)
 
@@ -178,6 +180,21 @@ class Supervisor:
 
     # --- events and permissions ------------------------------------------------------------------
 
+    def worker_of(self, pid: int) -> str | None:
+        """The instance whose worker process is `pid` or one of its ancestors, if any."""
+        workers = {i.proc.pid: n for n, i in self.instances.items() if i.proc and i.proc.returncode is None}
+        seen = 0
+        while pid > 1 and seen < 64:
+            if pid in workers:
+                return workers[pid]
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_text()
+                pid = int(stat.rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                return None
+            seen += 1
+        return None
+
     def broadcast(self, ev: dict) -> None:
         kind = ev.get("ev")
         if kind in ("done", "error") and ev.get("name") in self.instances:
@@ -199,6 +216,7 @@ class Supervisor:
         timer = asyncio.get_running_loop().call_later(PERM_TIMEOUT, self.answer, pid, False,
                                                       "Nobody answered in time, so it was denied.")
         self.perms[pid] = {"name": name, "tool": ev.get("tool"), "input": ev.get("input"), "id": ev.get("id"),
+                           **({"why": ev["why"]} if ev.get("why") else {}),
                            "at": time.time(), "timer": timer}
         inst = self.instances.get(name)
         if inst and ev.get("id"):
@@ -299,9 +317,9 @@ class Supervisor:
         sock = writer.get_extra_info("socket")
         try:
             creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-            _, uid, _ = struct.unpack("3i", creds)
+            peer_pid, uid, _ = struct.unpack("3i", creds)
         except OSError:
-            uid = -1
+            peer_pid, uid = -1, -1
         if uid != os.getuid():
             writer.close()
             return
@@ -315,6 +333,14 @@ class Supervisor:
                 if not line:
                     break
                 req = wire.loads(line) or {}
+                inside = self.worker_of(peer_pid)
+                if inside and req.get("op") != "ls":
+                    # Nothing expands its own reach: a process an instance started can't answer the queue,
+                    # flip the bus, or drive any instance (Unix users per daemon make this a kernel rule).
+                    log(inside, op="refused_from_inside", req=req.get("op"))
+                    say({"ok": False, "error": "refused: this request comes from inside an instance"})
+                    await writer.drain()
+                    continue
                 try:
                     done = await self.request(req, say, writer)
                 except KeyError as e:
