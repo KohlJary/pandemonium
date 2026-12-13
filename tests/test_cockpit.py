@@ -21,6 +21,11 @@ def test_cockpit_lists_asks_and_clears_the_permission_queue(env):  # noqa: F811
             async with app.run_test() as pilot:
                 await pilot.pause(0.3)
                 assert app.selected == "imp"
+                assert "imp is stopped" in str(app.query_one("#mid").lines[0].text)
+                await pilot.press("escape", "question_mark")
+                assert type(app.screen).__name__ == "Help"
+                await pilot.press("escape")
+                await pilot.press("escape")  # back into the ask box
 
                 async def until(cond):
                     for _ in range(100):
@@ -37,7 +42,14 @@ def test_cockpit_lists_asks_and_clears_the_permission_queue(env):  # noqa: F811
                 app.query_one("#ask").value = "tool please"
                 await pilot.press("enter")
                 assert await until(lambda: len(app.perms) == 1)
-                app.query_one("#perms").focus()
+                # letters typed into the ask box never fire the keys: "dress" doesn't deny, start or stop
+                assert app.focused is app.query_one("#ask")
+                await pilot.press(*"dress")
+                await pilot.pause(0.2)
+                assert app.query_one("#ask").value == "dress" and len(app.perms) == 1
+                app.query_one("#ask").value = ""
+                await pilot.press("escape")
+                assert app.focused is app.query_one("#left")
                 await pilot.press("a")
                 assert await until(lambda: "allowed" in app.logs["imp"])
                 assert await until(lambda: app.perms == [])

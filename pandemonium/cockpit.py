@@ -30,12 +30,41 @@ def request(req: dict) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+HELP = """pandemonium: the cockpit
+
+Instances (left): each is a familiar or daemon pandemoniumd keeps alive, with its own session,
+  persona and memory. Pick one with ↑↓ (or click). Closing the cockpit stops nothing.
+The stream (middle): what you asked, its tool calls as they happen, and its replies.
+Waiting on you (top right): tool calls from every instance that need a person, with the reason.
+  Nobody answers in 10 minutes and it's denied.
+Context map (bottom right): the selected instance's pages; loud ones stay pointers.
+
+Typing goes to the ask box. Enter sends, and wakes a stopped instance.
+Esc leaves the ask box (Esc again returns). Then:
+  a / d   allow / deny the highlighted (or first) item in the queue
+  i       interrupt what the instance is doing
+  r       reincarnate: the next ask starts a fresh session seeded with the map
+  s       start or stop the instance
+  m       refresh the map
+  ?       this help        q  quit (the daemons carry on)
+
+Same things from a shell: pan ls · pan ask NAME "..." · pan perms · pan allow ID"""
+
+
 def make_app():
     from textual import work
     from textual.app import App, ComposeResult
     from textual.binding import Binding
     from textual.containers import Horizontal, Vertical
+    from textual.screen import ModalScreen
     from textual.widgets import Footer, Input, ListItem, ListView, Label, RichLog, Static
+
+    class Help(ModalScreen):
+        CSS = "Help { align: center middle; } #help { width: 76; border: round $accent; padding: 1 2; }"
+        BINDINGS = [Binding("escape,question_mark,q", "app.pop_screen", "close")]
+
+        def compose(self) -> ComposeResult:
+            yield Static(HELP, id="help")
 
     class Cockpit(App):
         CSS = """
@@ -44,14 +73,18 @@ def make_app():
         #right { width: 44; }
         #perms { height: 1fr; border: round $warning; }
         #map { height: 1fr; border: round $accent; }
-        #ask { dock: bottom; }
+        #hint { height: 1; color: $text-muted; }
         """
         TITLE = "pandemonium"
+        # Letter keys act only when the ask box isn't focused (Esc leaves it): typing "dress" must never
+        # deny, start and stop. The arrows pick an instance from anywhere.
         BINDINGS = [
             Binding("a", "allow", "allow"), Binding("d", "deny", "deny"),
             Binding("i", "interrupt", "interrupt"), Binding("r", "renew", "reincarnate"),
             Binding("s", "toggle", "start/stop"), Binding("m", "map", "map"),
-            Binding("tab", "focus_next", "next", show=False), Binding("q", "quit", "quit"),
+            Binding("question_mark", "help", "help"), Binding("q", "quit", "quit"),
+            Binding("escape", "leave_ask", "leave the ask box", show=False),
+            Binding("up", "pick(-1)", show=False), Binding("down", "pick(1)", show=False),
         ]
 
         def __init__(self):
@@ -62,6 +95,7 @@ def make_app():
             self.streamed: set = set()  # ask ids whose text arrived as it was written
             self.sock = None  # the watch connection, closed on exit so its thread ends
             self.closing = False
+            self.running: dict[str, bool] = {}
 
         def compose(self) -> ComposeResult:
             with Horizontal():
@@ -70,6 +104,8 @@ def make_app():
                 with Vertical(id="right"):
                     yield ListView(id="perms")
                     yield Static("", id="map")
+            yield Static("↑↓ pick a familiar · type + Enter to ask · Esc, then a/d to answer the queue · ? help",
+                         id="hint")
             yield Input(placeholder="ask the selected instance (enter sends)", id="ask")
             yield Footer()
 
@@ -80,6 +116,7 @@ def make_app():
             self.refresh_instances()
             self.refresh_perms()
             self.watch_events()
+            self.query_one("#ask", Input).focus()
 
         # ---- state from the supervisor ----
         def refresh_instances(self) -> None:
@@ -95,8 +132,12 @@ def make_app():
                 extra += " DOWN" if i.get("owners_down") else ""
                 item = ListItem(Label(f"{i['name']:12} {state}{extra}"))
                 item.instance = i["name"]
+                was = self.running.get(i["name"])
+                self.running[i["name"]] = bool(i.get("running"))
                 lv.append(item)
                 self.logs.setdefault(i["name"], [])
+                if i["name"] == self.selected and was is not None and was != self.running[i["name"]]:
+                    self.select(i["name"])  # the empty state comes and goes with it
             if self.selected is None and r.get("instances"):
                 self.select(r["instances"][0]["name"])
 
@@ -121,6 +162,12 @@ def make_app():
             mid.border_title = name
             for line in self.logs.get(name, []):
                 mid.write(line)
+            if not self.logs.get(name):
+                if self.running.get(name):
+                    mid.write(f"{name} is running and idle. Type below and press Enter to ask it.")
+                else:
+                    mid.write(f"{name} is stopped. Type below and press Enter to wake it (it resumes its last "
+                              f"session), or press Esc then s to start it idle.")
             self.query_one("#ask", Input).placeholder = f"ask {name} (enter sends)"
             self.action_map()
 
@@ -181,6 +228,29 @@ def make_app():
             if kind in ("started", "done", "error", "ready", "reincarnated", "bus_held", "bus_wake"):
                 self.refresh_instances()
                 self.refresh_perms()
+
+        def action_help(self) -> None:
+            self.push_screen(Help())
+
+        def action_leave_ask(self) -> None:
+            if isinstance(self.focused, Input):
+                self.query_one("#left", ListView).focus()
+            else:
+                self.query_one("#ask", Input).focus()
+
+        def action_pick(self, step: int) -> None:
+            if isinstance(self.focused, ListView):  # a list moves its own highlight
+                return
+            names = list(self.running)
+            if names:
+                i = names.index(self.selected) if self.selected in names else 0
+                self.select(names[(i + step) % len(names)])
+
+        def check_action(self, action: str, parameters) -> bool | None:
+            if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit") \
+                    and isinstance(self.focused, Input):
+                return False
+            return True
 
         def on_unmount(self) -> None:
             self.closing = True
