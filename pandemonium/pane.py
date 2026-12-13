@@ -48,7 +48,7 @@ def transcript_path(cwd: str, sid: str) -> Path:
 class Pane:
     def __init__(self, cwd: str, model: str | None = None, cfg: dict | None = None, can_use_tool=None,
                  setting_sources=("user", "project", "local"), on_event=None, plan_login=True,
-                 persona: str | None = None, sid: str | None = None):
+                 persona: str | None = None, sid: str | None = None, drop_tools: list | None = None):
         self.cwd = str(Path(cwd).resolve())
         self.model = model
         self.cfg = cfg or pg.config()
@@ -64,6 +64,7 @@ class Pane:
         self.hooks: dict | None = None  # SDK hooks, e.g. the permission layer's PreToolUse
         self.add_dirs: list = []  # a folder a person attached by launching pan there
         self.fork: tuple | None = None  # (old sid, fork_at uuid, seed): the next send starts there
+        self.drop_tools = list(drop_tools or [])  # tools or whole MCP servers ("mcp__claude_ai_Gmail") left out
         self.init: dict = {}  # the session's init frame (tools, MCP servers and their status, plugins)
 
     def _options(self, **kw) -> ClaudeAgentOptions:
@@ -73,6 +74,8 @@ class Pane:
             kw.setdefault("hooks", self.hooks)
         if self.add_dirs:
             kw.setdefault("add_dirs", list(self.add_dirs))
+        if self.drop_tools:
+            kw.setdefault("disallowed_tools", list(self.drop_tools))
         return ClaudeAgentOptions(cwd=self.cwd, model=self.model, can_use_tool=self.can_use_tool,
                                   setting_sources=self.setting_sources, **kw)
 

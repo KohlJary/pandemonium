@@ -6,11 +6,14 @@
                                  instances dir, or absolute)
    "page_config": {...},         optional: loud_cues etc. for this instance; never printed
    "autostart": true,            optional: pandemoniumd starts it at boot
-   "tier": "familiar",
-   "private": ["~/eris/data"]}   optional: this instance's own data. Any *other* instance reaching it waits for a
-                                 person, whatever that one's policy allows.           optional: "familiar" (a persona, memory and hooks riding on Claude Code, bound
+   "tier": "familiar",           optional: "familiar" (a persona, memory and hooks riding on Claude Code, bound
                                  to a person or a practice) or "daemon" (full daemon-core). Staying a familiar is
                                  by design. Shown in `pan ls`; nothing else reads it yet.
+   "drop_tools": ["mcp__claude_ai_Gmail"],
+                                 optional: tools, or whole MCP servers, left out of the session entirely (their
+                                 definitions stop costing context). Applies from the worker's next start.
+   "private": ["~/eris/data"]}   optional: this instance's own data. Any *other* instance reaching it waits for a
+                                 person, whatever that one's policy allows.
 
 The last session id lives in ~/.local/state/pandemonium/NAME.json so a restarted instance resumes it, unless
 its persona, model or cwd changed: then it starts a new session seeded with the old one's page table.

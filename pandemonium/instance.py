@@ -122,6 +122,7 @@ class Worker:
         cfg.update(self.spec.get("page_config") or {})
         return Pane(self.spec["cwd"], self.spec.get("model"), cfg, can_use_tool=self.can_use_tool,
                     persona=self.spec.get("persona_text"), sid=self.spec.get("sid"),
+                    drop_tools=self.spec.get("drop_tools"),
                     on_event=lambda kind, info: self.emit(ev=kind, id=self.current, **info))
 
     def renewal_seed(self, cfg, old: str | None = None, why: str = "your instructions changed") -> str | None:
