@@ -31,7 +31,8 @@ def loud_in_tail(sid: str, ix: dict, prompt: str, cfg: dict, now: float | None =
         return []
     last = pairs[-1][0]
     at = datetime.fromtimestamp(now, timezone.utc) if now is not None else datetime.now(timezone.utc)
-    nxt = {"ts": at.isoformat(), "seg": ix["seg"], "words": pg.words(prompt)}
+    nxt = {"ts": at.isoformat(), "seg": ix["seg"], "words": pg.words(prompt),
+           "pivot": pg.pivot(prompt, cfg["pivot_markers"])}
     rw = set().union(*[set(t.get("words") or []) for t in last["turns"][-3:]])
     current = None if pg._breaks(last["turns"][-1], nxt, rw, len(last["turns"]), cfg) else last
     return [(r, loud) for r, loud in pairs

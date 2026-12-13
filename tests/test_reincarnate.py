@@ -103,19 +103,37 @@ def test_a_loud_run_at_the_start_has_no_fork_point(tmp_path):
     c = cfg()
     s = Session(tmp_path / f"{SID}.jsonl")
     s.turn(f"about {SECRET} first thing", "I hear you", "2026-12-12T10:00:00Z")
-    s.turn("switch gears: configure the named tunnel routes", "ok", "2026-12-12T10:01:00Z").write()
+    s.turn("a quick follow-up about it, still raw", "ok", "2026-12-12T10:01:00Z").write()
     ix = ix_for(s, c)
     (cut, _), = rc.loud_in_tail(SID, ix, "now the valve box bag numbers please", c, now=NOW)
     assert rc.fork_point(ix, cut) is None
 
 
-def test_known_cost_an_immediate_switch_after_private_talk_is_left_behind_too(tmp_path):
-    """The one-hop spill that keeps a private follow-up from leaking also swallows a topic change made a
-    minute later. When in doubt, loud: this pins the cost so a change to it is deliberate."""
+def test_an_explicit_pivot_right_after_private_talk_is_not_left_behind(tmp_path):
+    """RoboKohl's acceptance run (2026-12-13) lost "anyway. back to the LEGO thing" to the spill 3/3.
+    An opening pivot marker is a hard boundary now; a cue-less private follow-up still spills."""
     c = cfg()
     s = Session(tmp_path / f"{SID}.jsonl")
     s.turn("let's plan the lego arena build tonight", "ok", "2026-12-12T10:00:00Z")
     s.turn(f"about {SECRET} again, honestly it really hurts deeply", "I hear you", "2026-12-12T10:06:00Z")
-    s.turn("switch gears: configure the named tunnel routes", "routes up", "2026-12-12T10:07:00Z").write()
+    s.turn("that stuff weighs on me lately honestly", "noted", "2026-12-12T10:06:30Z")
+    s.turn("anyway. back to the lego arena, which ramps first", "the long one", "2026-12-12T10:07:00Z").write()
+    ix = ix_for(s, c)
+    assert [(r["lo"], r["hi"], loud) for r, loud in pg.flagged_runs(SID, ix, c)] == [
+        (0, 0, False), (1, 2, True), (3, 3, False)]
+    (cut, _), = rc.loud_in_tail(SID, ix, "now the valve box bag numbers and instructions", c, now=NOW)
+    text = rc.seed(SID, ix, c, cut)
+    assert "user: anyway. back to the lego arena, which ramps first" in text
+    assert SECRET not in text and "weighs on me" not in text
+
+
+def test_known_cost_an_unmarked_switch_after_private_talk_is_left_behind_too(tmp_path):
+    """Without a pivot marker, the one-hop spill still swallows a topic change made a minute after
+    private talk. When in doubt, loud: this pins the cost so a change to it is deliberate."""
+    c = cfg()
+    s = Session(tmp_path / f"{SID}.jsonl")
+    s.turn("let's plan the lego arena build tonight", "ok", "2026-12-12T10:00:00Z")
+    s.turn(f"about {SECRET} again, honestly it really hurts deeply", "I hear you", "2026-12-12T10:06:00Z")
+    s.turn("configure the named tunnel routes for cloudflare", "routes up", "2026-12-12T10:07:00Z").write()
     ix = ix_for(s, c)
     assert [(r["lo"], r["hi"], loud) for r, loud in pg.flagged_runs(SID, ix, c)] == [(0, 0, False), (1, 2, True)]
