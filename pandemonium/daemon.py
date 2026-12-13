@@ -29,7 +29,7 @@ import sys
 import time
 import uuid
 
-from . import registry, wire
+from . import bus, registry, wire
 
 PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
@@ -139,6 +139,9 @@ class Supervisor:
         self.instances: dict = {}
         self.watchers: set = set()
         self.perms: dict = {}  # pid -> {"name", "tool", "input", "id", "at", "timer"}
+        self.waiters: dict = {}  # ask id -> future, for asks the supervisor makes itself (the bus)
+        self.links: dict = {}  # name -> bus.Link
+        self.held: list = []  # DMs the bus didn't deliver, for a person to see (memory only, never logged)
 
     def worker_cmd(self, name: str) -> list:
         return (self._worker_cmd or [sys.executable, "-m", "pandemonium.instance"]) + [name]
@@ -163,6 +166,14 @@ class Supervisor:
         if kind in ("done", "error") and ev.get("name") in self.instances:
             inst = self.instances[ev["name"]]
             inst.queued = max(0, inst.queued - 1)
+            fut = self.waiters.pop(ev.get("id"), None)
+            if fut and not fut.done():
+                fut.set_result(ev)
+            if ev.get("all"):
+                for aid in [k for k in self.waiters]:
+                    f = self.waiters.pop(aid)
+                    if not f.done():
+                        f.set_result(ev)
         for q in list(self.watchers):
             q.put_nowait(ev)
 
@@ -195,6 +206,61 @@ class Supervisor:
         inst = self.instances.get(name)
         if inst and inst.queued:
             self.broadcast({"ev": "error", "name": name, "id": None, "error": why, "all": True})
+
+    # --- the bus ---------------------------------------------------------------------------------
+
+    async def ensure(self, inst: Instance) -> None:
+        await inst.start()
+        for _ in range(100):
+            if inst.proc and inst.proc.returncode is None:
+                break
+            await asyncio.sleep(0.05)
+
+    def hold(self, name: str, m: dict, why: str) -> None:
+        self.held.append({"name": name, "sender": m.get("sender"), "dm": m.get("dm"), "text": m.get("text"),
+                          "why": why, "at": time.time()})
+        del self.held[:-200]
+        log(name, op="bus_held", dm=m.get("dm"), sender=m.get("sender"), why=why)
+        self.broadcast({"ev": "bus_held", "name": name, "sender": m.get("sender"), "dm": m.get("dm"),
+                        "text": m.get("text"), "why": why})
+
+    async def bus_deliver(self, link, m: dict) -> None:
+        """A DM landed for link.name. Wake the daemon, or hold the DM for a person, and say which."""
+        name = link.name
+        if m.get("error"):
+            return self.hold(name, m, f"can't read it ({m['error']})")
+        if bus.is_off(name):
+            return self.hold(name, m, "the bus is off for this daemon")
+        if not link.allowed(m.get("author") or {}):
+            return self.hold(name, m, "the sender isn't on this daemon's allowlist")
+        if not link.under_limit():
+            return self.hold(name, m, f"over {link.pol['max_per_hour']} wakes this hour")
+        link.recent.append(time.time())
+        inst = self.get(name)
+        await self.ensure(inst)
+        if inst.busy and link.allowed(m.get("author") or {}, "interrupt_from"):
+            inst.send({"op": "interrupt"})
+        aid = inst.ask(bus.frame(m.get("sender") or "?", m.get("text") or ""))
+        if not aid:
+            return self.hold(name, m, f"{name} isn't running")
+        fut = asyncio.get_running_loop().create_future()
+        self.waiters[aid] = fut
+        log(name, op="bus_wake", id=aid, dm=m.get("dm"), sender=m.get("sender"), chars=len(m.get("text") or ""))
+        self.broadcast({"ev": "bus_wake", "name": name, "id": aid, "sender": m.get("sender"), "dm": m.get("dm"),
+                        "queued": inst.queued - 1})
+        asyncio.create_task(self._reply(link, m, aid, fut))
+
+    async def _reply(self, link, m: dict, aid: str, fut) -> None:
+        ev = await fut
+        reply = (ev.get("reply") or "").strip() if ev.get("ev") == "done" else ""
+        if not (reply and link.pol.get("reply")):
+            return
+        try:
+            await asyncio.to_thread(link.agent().send, m["dm"], reply, m["partner"])
+            log(link.name, op="bus_replied", id=aid, dm=m["dm"], chars=len(reply))
+        except Exception as e:
+            log(link.name, op="bus_reply_failed", id=aid, dm=m["dm"], error=type(e).__name__)
+            self.broadcast({"ev": "bus_reply_failed", "name": link.name, "id": aid, "error": str(e)})
 
     # --- clients ---------------------------------------------------------------------------------
 
@@ -253,11 +319,7 @@ class Supervisor:
             say({"ok": True, **inst.info()})
         elif op == "ask":
             inst = self.get(str(req.get("name")))
-            await inst.start()
-            for _ in range(100):
-                if inst.proc and inst.proc.returncode is None:
-                    break
-                await asyncio.sleep(0.05)
+            await self.ensure(inst)
             q: asyncio.Queue = asyncio.Queue()
             self.watchers.add(q)
             try:
@@ -287,6 +349,15 @@ class Supervisor:
                                        for k, p in self.perms.items()]})
         elif op == "answer":
             say({"ok": self.answer(str(req.get("pid")), bool(req.get("allow")), req.get("why"))})
+        elif op == "bus":
+            name = req.get("name") or None
+            if name:
+                self.get(str(name))
+            bus.set_off(name, not req.get("on"))
+            log(name or "*", op="bus_on" if req.get("on") else "bus_off")
+            say({"ok": True, "links": {n: l.connected for n, l in self.links.items()}})
+        elif op == "held":
+            say({"ok": True, "held": self.held[-50:]})
         elif op == "watch":
             q = asyncio.Queue()
             self.watchers.add(q)
@@ -314,8 +385,13 @@ class Supervisor:
             os.umask(old)
         for n in registry.names():
             try:
-                if registry.load(n).get("autostart"):
+                spec = registry.load(n)
+                if spec.get("autostart"):
                     await self.get(n).start()
+                pol = bus.policy(spec)
+                if pol:
+                    self.links[n] = bus.Link(n, pol, self.bus_deliver)
+                    self.links[n].start()
             except (OSError, ValueError) as e:
                 log(n, op="autostart_failed", error=str(e))
         log("pandemoniumd", op="up", socket=str(path))
@@ -334,6 +410,7 @@ async def run_until_signalled(sup: Supervisor) -> None:
     except asyncio.CancelledError:
         pass
     finally:
+        await asyncio.gather(*(l.stop() for l in sup.links.values()), return_exceptions=True)
         await asyncio.gather(*(i.stop() for i in sup.instances.values()), return_exceptions=True)
         log("pandemoniumd", op="down")
 

@@ -7,6 +7,8 @@
   pan perms                  tool calls waiting on a person, from any instance
   pan allow PID | pan deny PID [why]
   pan watch                  every event, as JSON lines
+  pan bus on|off [NAME]      the Babelr kill switch: off holds every DM (for one daemon, or all)
+  pan held                   DMs the bus held instead of delivering, and why
 """
 
 from __future__ import annotations
@@ -101,6 +103,13 @@ def main(argv=None) -> int:
     elif cmd in ("allow", "deny") and len(a) >= 2:
         r = one({"op": "answer", "pid": a[1], "allow": cmd == "allow",
                  "why": " ".join(a[2:]) or None})
+    elif cmd == "bus" and len(a) in (2, 3) and a[1] in ("on", "off"):
+        r = one({"op": "bus", "on": a[1] == "on", "name": a[2] if len(a) == 3 else None})
+    elif cmd == "held":
+        r = one({"op": "held"})
+        for h in r.get("held", []):
+            print(f"{h['name']:12} @{h.get('sender')}: {h['why']}\n    {(h.get('text') or '')[:200]}")
+        return 0
     elif cmd == "watch":
         s = connect()
         s.sendall(wire.dumps({"op": "watch"}))
