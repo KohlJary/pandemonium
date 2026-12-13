@@ -78,6 +78,7 @@ class Link:
     def __init__(self, name: str, pol: dict, deliver, agent=None, connect=None):
         self.name, self.pol, self.deliver = name, pol, deliver
         self._agent = agent
+        self._injected = agent is not None
         self._connect = connect
         self.me: dict | None = None
         self.dms: dict = {}  # dm id -> partner id
@@ -202,6 +203,8 @@ class Link:
             except Exception as e:  # a dropped link reconnects; subscriptions are rebuilt on "connected"
                 from .daemon import log
                 log(self.name, op="bus_error", error=type(e).__name__)
+                if not self._injected:  # a rotated token is picked up on the next try
+                    self._agent = None
             self.connected = False
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
