@@ -35,6 +35,22 @@ PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
 
 
+def page_table(inst) -> str:
+    """The context map of an instance's live session: handles and spans, loud runs as pointers only."""
+    from daedalus_hookkit import pages as pg
+    from .pane import transcript_path
+    if not inst.sid:
+        return "(no session yet)"
+    spec = registry.load(inst.name)
+    path = transcript_path(spec["cwd"], inst.sid)
+    if not path.is_file():
+        return "(no transcript yet)"
+    cfg = pg.config()
+    cfg.update(spec.get("page_config") or {})
+    ix = pg.update(inst.sid, path, cfg)
+    return pg.pages(inst.sid, ix, cfg, before_seg=ix["seg"] + 1) or "(one page so far)"
+
+
 def log(name: str, **kw) -> None:
     d = wire.state_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -369,6 +385,12 @@ class Supervisor:
         elif op == "interrupt":
             inst = self.get(str(req.get("name")))
             say({"ok": inst.send({"op": "interrupt"})})
+        elif op == "renew":
+            inst = self.get(str(req.get("name")))
+            say({"ok": inst.send({"op": "renew"})})
+        elif op == "pages":
+            inst = self.get(str(req.get("name")))
+            say({"ok": True, "pages": await asyncio.to_thread(page_table, inst)})
         elif op == "perms":
             say({"ok": True, "perms": [{"pid": k, **{x: v for x, v in p.items() if x != "timer"}}
                                        for k, p in self.perms.items()]})
@@ -420,8 +442,15 @@ class Supervisor:
             except (OSError, ValueError) as e:
                 log(n, op="autostart_failed", error=str(e))
         log("pandemoniumd", op="up", socket=str(path))
-        async with server:
-            await server.serve_forever()
+        # Not serve_forever(): on cancel it waits for every client (3.12+), so an open `pan watch` or cockpit
+        # would stall a restart until systemd killed us. Wait here, then hang up on the clients first.
+        try:
+            await asyncio.get_running_loop().create_future()
+        finally:
+            server.close()
+            if hasattr(server, "close_clients"):
+                server.close_clients()
+            await asyncio.wait_for(server.wait_closed(), 5)
 
 
 async def run_until_signalled(sup: Supervisor) -> None:

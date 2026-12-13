@@ -15,7 +15,7 @@ Pandemonium is a daemon server with thin clients:
 - **The engine is Claude Code itself**, driven through the official
   [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview): the real agent loop, with
   tools, subagents, hooks, skills and MCP. We didn't rewrite the brain. We built the body.
-- **Clients come and go**: `pan` on the command line today, a TUI cockpit next, and
+- **Clients come and go**: `pan` on the command line, the cockpit in your terminal, and
   [Babelr](https://github.com/KohlJary/babelr) on your phone. None of them own a daemon. Detach and
   nothing dies.
 
@@ -85,8 +85,13 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
 - **`pandemoniumd`**: one worker process per daemon, restarts with backoff, and sessions that
   resume after a restart. It listens on a socket only you can open (mode 0600, same-uid check via
   `SO_PEERCRED`). The log keeps metadata only, never message text.
-- **`pan`**: `ls`, `start | stop | restart NAME`, `ask NAME "..."`, `interrupt NAME`, `perms`,
-  `allow PID`, `deny PID [why]`, `watch`.
+- **The cockpit** (`pan` with no arguments): every instance down the left, the selected one's stream
+  in the middle (asks, tool calls as they happen, replies), and on the right the permission queue
+  from *every* instance as one list (`a` allow, `d` deny) above the selected instance's context map.
+  `i` interrupts, `r` reincarnates (the next ask starts a fresh session seeded with the page table),
+  `s` starts or stops. It holds no keys and stores nothing. Close it and the daemons carry on.
+- **`pan`**: `ls`, `start | stop | restart NAME`, `ask NAME "..."`, `interrupt NAME`,
+  `reincarnate NAME`, `pages NAME`, `perms`, `allow PID`, `deny PID [why]`, `watch`, `bus`, `held`.
 - **Personas.** Each instance is a file at `~/.config/pandemonium/instances/NAME.json`: a `cwd`
   (its CLAUDE.md and memory come from there), plus optional `model`, `persona` (appended to Claude
   Code's system prompt), `page_config`, `autostart` and `tier`. Change the persona and the next start
@@ -101,6 +106,7 @@ pip install -e .              # Python 3.10+, a logged-in Claude Code, and Daeda
 pandemoniumd &                # or: contrib/pandemoniumd.service as a systemd user unit
 pan ask imp "who are you?"
 pan perms                     # what's waiting on you
+pan                           # the cockpit
 ```
 
 ## Billing: read this one
@@ -147,12 +153,10 @@ The method, the ethics and the safety design are public. Turnkey unattended loop
 
    A held DM keeps no text. `pan held` shows who sent it and why it was held, and the words stay on
    the server.
-2. **The TUI cockpit.** A pane per daemon, live tool calls, context meters, a reincarnate button,
-   and the permission queue as one list.
-3. **The permission layer**, written to the rules above.
-4. **One Unix user per daemon**, so the kernel enforces whose data is whose
+2. **The permission layer**, written to the rules above.
+3. **One Unix user per daemon**, so the kernel enforces whose data is whose
    ([priced here](docs/unix-users.md)).
-5. **Guest rooms** for visitors, and **a bridge** for daemons that run on their own runtime.
+4. **Guest rooms** for visitors, and **a bridge** for daemons that run on their own runtime.
 
 ## Whose data is whose
 

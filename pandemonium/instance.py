@@ -57,12 +57,11 @@ class Worker:
         cfg.update(self.spec.get("page_config") or {})
         return Pane(self.spec["cwd"], self.spec.get("model"), cfg, can_use_tool=self.can_use_tool,
                     persona=self.spec.get("persona_text"), sid=self.spec.get("sid"),
-                    on_event=lambda kind, info: self.emit(ev=kind, id=self.current, **{
-                        "from": info.get("from"), "left": info.get("left")}))
+                    on_event=lambda kind, info: self.emit(ev=kind, id=self.current, **info))
 
-    def renewal_seed(self, cfg) -> str | None:
-        """The first words of a session that replaces one whose persona changed: the old page table."""
-        old = self.spec.get("previous_sid")
+    def renewal_seed(self, cfg, old: str | None = None, why: str = "your instructions changed") -> str | None:
+        """The first words of a session that replaces an old one: the old page table."""
+        old = old or self.spec.get("previous_sid")
         if not old:
             return None
         from daedalus_hookkit import pages as pg
@@ -72,7 +71,7 @@ class Worker:
         if path.is_file():
             ix = pg.update(old, path, cfg)
             table = pg.pages(old, ix, cfg, before_seg=ix["seg"] + 1)
-        return ("[Pandemonium: your instructions changed, so this is a new session. The previous one was "
+        return (f"[Pandemonium: {why}, so this is a new session. The previous one was "
                 f"{old[:8]}; its page table follows, and any page can be recalled by handle. Loud runs stay "
                 "pointers: load one only if the user raises it.]\n\n" + (table or "(no pages)"))
 
@@ -109,6 +108,13 @@ class Worker:
                 elif msg.get("op") == "interrupt":
                     if self.current and pane.client is not None:
                         await pane.client.interrupt()
+                elif msg.get("op") == "renew":
+                    if self.current:
+                        self.emit(ev="error", error="busy: renew when it's idle")
+                    elif pane.sid:
+                        old = pane.sid
+                        pane.renew(self.renewal_seed(pane.cfg, old, "a person reincarnated you from the cockpit"))
+                        self.emit(ev="reincarnated", **{"from": old, "left": [], "renewed": True})
                 elif msg.get("op") == "perm_answer":
                     fut = self.waiting.get(msg.get("pid"))
                     if fut and not fut.done():

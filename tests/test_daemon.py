@@ -190,3 +190,13 @@ def test_a_changed_persona_starts_a_new_session_instead_of_resuming(env, tmp_pat
 def test_state_from_before_the_hash_resumes(env):
     registry.save_state("imp", sid="legacy")
     assert registry.load("imp")["sid"] == "legacy"
+
+
+def test_an_open_watch_does_not_stall_shutdown(env):
+    async def go():
+        sup, task = await up(env)
+        r, w = await asyncio.open_unix_connection(str(wire.socket_path()))
+        w.write(wire.dumps({"op": "watch"}))
+        assert wire.loads(await r.readline()) == {"ok": True}
+        await asyncio.wait_for(down(sup, task), 3)
+    run(go())

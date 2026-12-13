@@ -1,9 +1,12 @@
 """pan: a thin client for pandemoniumd.
 
+  pan                        the cockpit (a TUI: every instance, the permission queue, the context map)
   pan ls
   pan start|stop|restart NAME
   pan ask NAME "text"        prints the reply; tool calls it needs are asked here when on a terminal
   pan interrupt NAME
+  pan reincarnate NAME       next ask starts a fresh session seeded with this one's page table
+  pan pages NAME             the instance's context map
   pan perms                  tool calls waiting on a person, from any instance
   pan allow PID | pan deny PID [why]
   pan watch                  every event, as JSON lines
@@ -80,7 +83,10 @@ def ask(name: str, text: str, out=sys.stdout, interactive=None) -> int:
 
 def main(argv=None) -> int:
     a = sys.argv[1:] if argv is None else argv
-    if not a or a[0] in ("-h", "--help"):
+    if not a or a[0] == "cockpit":
+        from .cockpit import run
+        return run()
+    if a[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
     cmd = a[0]
@@ -94,8 +100,12 @@ def main(argv=None) -> int:
             print(f"{i['name']:16} {state:8} queued={i['queued']} restarts={i['restarts']} "
                   f"sid={(i['sid'] or '-')[:8]}{extra}")
         return 0 if r.get("ok") else 1
-    if cmd in ("start", "stop", "restart", "interrupt") and len(a) == 2:
-        r = one({"op": cmd, "name": a[1]})
+    if cmd == "pages" and len(a) == 2:
+        r = one({"op": "pages", "name": a[1]})
+        print(r.get("pages") if r.get("ok") else f"pan: {r.get('error')}")
+        return 0 if r.get("ok") else 1
+    if cmd in ("start", "stop", "restart", "interrupt", "reincarnate") and len(a) == 2:
+        r = one({"op": "renew" if cmd == "reincarnate" else cmd, "name": a[1]})
     elif cmd == "ask" and len(a) >= 3:
         return ask(a[1], " ".join(a[2:]))
     elif cmd == "perms":

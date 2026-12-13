@@ -24,7 +24,8 @@ import sys
 from pathlib import Path
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
-                              PermissionResultDeny, ResultMessage, TextBlock, project_key_for_directory)
+                              PermissionResultDeny, ResultMessage, TextBlock, ToolUseBlock,
+                              project_key_for_directory)
 from daedalus_hookkit import pages as pg
 
 from . import reincarnate as rc
@@ -108,17 +109,36 @@ class Pane:
         out = []
         async for msg in self.client.receive_response():
             if isinstance(msg, AssistantMessage):
-                out += [b.text for b in msg.content if isinstance(b, TextBlock)]
+                for b in msg.content:
+                    if isinstance(b, TextBlock):
+                        out.append(b.text)
+                        self.on_event("text", {"text": b.text})
+                    elif isinstance(b, ToolUseBlock):
+                        self.on_event("tool", {"tool": b.name, "input": brief(b.input)})
             elif isinstance(msg, ResultMessage):
                 if self.lives and "to" not in self.lives[-1]:
                     self.lives[-1]["to"] = msg.session_id
                 self.sid = msg.session_id
         return "\n".join(out)
 
+    def renew(self, seed: str) -> None:
+        """Start the next message in a fresh session, seeded (the cockpit's reincarnate button)."""
+        self.lives.append({"from": self.sid, "left": [], "fork_at": None, "renewed": True})
+        self.sid, self.seed = None, seed
+
     async def close(self) -> None:
         if self.client is not None:
             await self.client.disconnect()
             self.client = None
+
+
+def brief(tool_input, cap: int = 160) -> str:
+    """One line of a tool call's input, for a person watching: the path or command first."""
+    if isinstance(tool_input, dict):
+        for k in ("command", "file_path", "path", "pattern", "url", "query", "description"):
+            if tool_input.get(k):
+                return str(tool_input[k])[:cap]
+    return json.dumps(tool_input)[:cap]
 
 
 async def ask_on_terminal(tool_name, tool_input, context):
