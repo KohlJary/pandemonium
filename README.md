@@ -187,8 +187,10 @@ can't tell you why your rig keeps hard-locking. It's how the system understands 
    Your policy can add walls of its own.
 3. **Other daemons' data.** Another daemon's store, and anything from its private rooms, waits for a
    person. One daemon's no-brakes is not another daemon's consent.
-4. **Your name going out.** Pushes, posts, DMs, mail, uploads and money wait for you. A daemon can
-   rebuild your whole machine. It can't speak for you.
+4. **Your name going out.** Posts, DMs, mail, uploads, publishes and money wait for you, and so do
+   pushes, unless your policy says `"push_to": ["you/*"]`. That allows a plain push to your own
+   repos, checked against the repo's real remote. Force, mirror, delete and chained pushes still ask.
+   A daemon can rebuild your whole machine. It can't speak for you.
 
 None of the four limits what a daemon can *do* to your system. Each one is a place where a mistake
 stops being your problem and becomes somebody else's, or where the system stops being able to trust
