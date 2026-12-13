@@ -34,20 +34,22 @@ def test_cockpit_lists_asks_and_clears_the_permission_queue(env):  # noqa: F811
                         await pilot.pause(0.05)
                     return False
 
-                app.query_one("#ask").value = "hello"
+                await pilot.press(*"hello")
                 await pilot.press("enter")
                 assert await until(lambda: "echo: hello" in app.logs["imp"])
                 assert "> hello" in app.logs["imp"]
 
-                app.query_one("#ask").value = "tool please"
+                await pilot.press(*"tool", "ctrl+j", *"please")
+                assert app.query_one("#ask").text == "tool\nplease"
                 await pilot.press("enter")
+                assert app.query_one("#ask").text == ""
                 assert await until(lambda: len(app.perms) == 1)
                 # letters typed into the ask box never fire the keys: "dress" doesn't deny, start or stop
                 assert app.focused is app.query_one("#ask")
                 await pilot.press(*"dress")
                 await pilot.pause(0.2)
-                assert app.query_one("#ask").value == "dress" and len(app.perms) == 1
-                app.query_one("#ask").value = ""
+                assert app.query_one("#ask").text == "dress" and len(app.perms) == 1
+                app.query_one("#ask").clear()
                 await pilot.press("escape")
                 assert app.focused is app.query_one("#left")
                 await pilot.press("a")

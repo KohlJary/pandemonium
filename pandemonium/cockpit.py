@@ -57,7 +57,31 @@ def make_app():
     from textual.binding import Binding
     from textual.containers import Horizontal, Vertical
     from textual.screen import ModalScreen
-    from textual.widgets import Footer, Input, ListItem, ListView, Label, RichLog, Static
+    from textual.message import Message
+    from textual.widgets import Footer, ListItem, ListView, Label, RichLog, Static, TextArea
+
+    class AskBox(TextArea):
+        """The ask box: multi-line, grows with its text. Enter sends; Ctrl+J or Shift+Enter adds a line."""
+
+        class Sent(Message):
+            def __init__(self, text: str):
+                super().__init__()
+                self.text = text
+
+        async def _on_key(self, event) -> None:
+            if event.key == "enter":
+                event.prevent_default()
+                event.stop()
+                if self.text.strip():
+                    self.post_message(self.Sent(self.text))
+                self.clear()
+                return
+            if event.key in ("ctrl+j", "shift+enter"):
+                event.prevent_default()
+                event.stop()
+                self.insert("\n")
+                return
+            await super()._on_key(event)
 
     class Help(ModalScreen):
         CSS = "Help { align: center middle; } #help { width: 76; border: round $accent; padding: 1 2; }"
@@ -69,12 +93,13 @@ def make_app():
     class Cockpit(App):
         CSS = """
         #left { width: 26; border: round $accent; }
-        #mid { border: round $accent; }
+        #center { border: round $accent; }
+        #mid { height: 1fr; }
         #right { width: 44; }
         #perms { height: 1fr; border: round $warning; }
         #map { height: 1fr; border: round $accent; }
         #hint { height: 1; color: $text-muted; }
-        #ask { height: 3; border: round $accent; }
+        #ask { height: auto; min-height: 3; max-height: 12; border: round $accent; }
         #ask:focus { border: round $success; }
         """
         TITLE = "pandemonium"
@@ -103,13 +128,14 @@ def make_app():
         def compose(self) -> ComposeResult:
             with Horizontal():
                 yield ListView(id="left")
-                yield RichLog(id="mid", wrap=True, markup=False)
+                with Vertical(id="center"):
+                    yield RichLog(id="mid", wrap=True, markup=False)
+                    yield AskBox(id="ask", soft_wrap=True, show_line_numbers=False)
                 with Vertical(id="right"):
                     yield ListView(id="perms")
                     yield Static("", id="map")
-            yield Static("↑↓ pick a familiar · type + Enter to ask · Esc, then a/d to answer the queue · ? help",
-                         id="hint")
-            yield Input(placeholder="ask the selected instance (enter sends)", id="ask")
+            yield Static("↑↓ pick a familiar · type + Enter to ask (Ctrl+J: new line) · Esc, then a/d to answer "
+                         "the queue · ? help", id="hint")
             yield Footer()
 
         def on_mount(self) -> None:
@@ -120,7 +146,7 @@ def make_app():
             self.refresh_instances()
             self.refresh_perms()
             self.watch_events()
-            self.query_one("#ask", Input).focus()
+            self.query_one("#ask", AskBox).focus()
 
         # ---- state from the supervisor ----
         def refresh_instances(self) -> None:
@@ -163,7 +189,7 @@ def make_app():
             self.selected = name
             mid = self.query_one("#mid", RichLog)
             mid.clear()
-            mid.border_title = name
+            self.query_one("#center").border_title = name
             if not self.logs.get(name) and name not in self.histories:
                 self.histories.add(name)
                 self.load_history(name)
@@ -175,7 +201,7 @@ def make_app():
                 else:
                     mid.write(f"{name} is stopped. Type below and press Enter to wake it (it resumes its last "
                               f"session), or press Esc then s to start it idle.")
-            ask = self.query_one("#ask", Input)
+            ask = self.query_one("#ask", AskBox)
             ask.placeholder = f"ask {name} (Enter sends)"
             ask.border_title = f"ask {name}"
             self.action_map()
@@ -257,10 +283,10 @@ def make_app():
             self.push_screen(Help())
 
         def action_leave_ask(self) -> None:
-            if isinstance(self.focused, Input):
+            if isinstance(self.focused, AskBox):
                 self.query_one("#left", ListView).focus()
             else:
-                self.query_one("#ask", Input).focus()
+                self.query_one("#ask", AskBox).focus()
 
         def action_pick(self, step: int) -> None:
             if isinstance(self.focused, ListView):  # a list moves its own highlight
@@ -272,7 +298,7 @@ def make_app():
 
         def check_action(self, action: str, parameters) -> bool | None:
             if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit") \
-                    and isinstance(self.focused, Input):
+                    and isinstance(self.focused, AskBox):
                 return False
             return True
 
@@ -289,11 +315,10 @@ def make_app():
             if getattr(event.item, "instance", None):
                 self.select(event.item.instance)
 
-        def on_input_submitted(self, event: Input.Submitted) -> None:
-            text = event.value.strip()
+        def on_ask_box_sent(self, event: AskBox.Sent) -> None:
+            text = event.text.strip()
             if not text or not self.selected:
                 return
-            event.input.value = ""
             self.say(self.selected, f"> {text}")
             self.ask(self.selected, text)
 
