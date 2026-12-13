@@ -91,3 +91,60 @@ def test_history_shows_the_last_turns_and_hides_loud_ones(env, tmp_path, monkeyp
     out = daemon.history(Inst())
     assert out[0] == {"user": "hello imp", "reply": "hi there"}
     assert list(out[1]) == ["loud"] and "zebra" not in json.dumps(out)
+
+
+def test_map_op_never_carries_a_loud_runs_text(env, tmp_path, monkeypatch):  # noqa: F811
+    import json
+    from pandemonium import daemon, pane
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    spec = json.loads((tmp_path / "cfg" / "instances" / "imp.json").read_text())
+    spec["page_config"] = {"loud_cues": ["zebra"]}
+    (tmp_path / "cfg" / "instances" / "imp.json").write_text(json.dumps(spec))
+    path = pane.transcript_path(spec["cwd"], "s1")
+    path.parent.mkdir(parents=True)
+    rows = [{"type": "user", "timestamp": "2026-12-13T01:00:00Z", "message": {"content": "hello imp"}},
+            {"type": "assistant", "timestamp": "2026-12-13T01:00:05Z", "message": {"content": [
+                {"type": "text", "text": "hi"}], "usage": {"input_tokens": 5000}}},
+            {"type": "user", "timestamp": "2026-12-13T05:00:00Z", "message": {"content": "the zebra, privately"}},
+            {"type": "assistant", "timestamp": "2026-12-13T05:00:05Z", "message": {"content": [
+                {"type": "text", "text": "ok"}], "usage": {"input_tokens": 5400}}}]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    class Inst:
+        name, sid = "imp", "s1"
+    m = daemon.page_map(Inst())
+    assert [r["loud"] for r in m["runs"]] == [False, True]
+    assert m["runs"][0]["title"] == "hello imp"
+    assert "zebra" not in json.dumps(m)
+    try:
+        daemon.recall_text(Inst(), m["runs"][1]["handle"])
+        assert False, "a loud run must not be recallable"
+    except ValueError:
+        pass
+
+
+def test_the_tree_keeps_expand_state_and_cursor_across_rebuilds(env, monkeypatch):  # noqa: F811
+    from test_mapview import M
+    from pandemonium import cockpit as ck
+    monkeypatch.setattr(ck, "request", lambda req: {"ok": True, **M} if req.get("op") == "map" else {"ok": False})
+
+    async def go():
+        app = ck.make_app()
+        async with app.run_test(size=(160, 40)) as pilot:
+            app.selected = "imp"
+            app.refresh_map(force=True)
+            await pilot.pause()
+            tree = app.query_one("#maptree")
+            runs = [n for n in tree.root.children if n.data.get("kind") == "run"]
+            assert len(runs) == 2 and not runs[1].allow_expand        # the loud run can't open
+            assert len(runs[1].children) == 0                             # and has no turns under it
+            runs[0].expand()
+            await pilot.pause()
+            tree.move_cursor(runs[0])
+            await pilot.pause()
+            app.refresh_map(force=True)                                 # a rebuild
+            await pilot.pause()
+            again = [n for n in tree.root.children if n.data.get("kind") == "run"]
+            assert again[0].is_expanded and tree.cursor_node.data["handle"] == "abcdef12:0-1"
+            app.exit()
+    asyncio.run(go())

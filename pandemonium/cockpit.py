@@ -51,7 +51,8 @@ Esc leaves the ask box (Esc again returns). Then:
   i       interrupt what the instance is doing
   r       reincarnate: the next ask starts a fresh session seeded with the map
   s       start or stop the instance
-  m       refresh the map
+  m       refresh the map          f  filter the map: all → in the window → loud
+  in the map: Enter details · space expand · R recall a run · L mark it loud · X reincarnate before it
   y / Y   copy the last reply / its last code block to the clipboard
   ?       this help        q  quit (the daemons carry on)
 
@@ -80,7 +81,37 @@ def make_app(here: str | None = None):
     from textual.containers import Horizontal, Vertical
     from textual.screen import ModalScreen
     from textual.message import Message
-    from textual.widgets import Footer, ListItem, ListView, Label, Log, Static, TextArea
+    from textual.widgets import Footer, ListItem, ListView, Label, Log, Static, TextArea, Tree
+    from . import mapview as mv
+
+    class Detail(ModalScreen):
+        CSS = "Detail { align: center middle; } #detail { width: 90; max-height: 80%; border: round $accent; " \
+              "padding: 1 2; overflow-y: auto; }"
+        BINDINGS = [Binding("escape,enter,q", "app.pop_screen", "close")]
+
+        def __init__(self, body):
+            super().__init__()
+            self.body = body
+
+        def compose(self) -> ComposeResult:
+            yield Static(self.body, id="detail")
+
+    class Confirm(ModalScreen):
+        CSS = "Confirm { align: center middle; } #confirm { width: 70; border: round $warning; padding: 1 2; }"
+        BINDINGS = [Binding("y", "yes", "yes"), Binding("n,escape", "no", "no")]
+
+        def __init__(self, question: str):
+            super().__init__()
+            self.question = question
+
+        def compose(self) -> ComposeResult:
+            yield Static(f"{self.question}\n\ny: yes   n: no", id="confirm")
+
+        def action_yes(self) -> None:
+            self.dismiss(True)
+
+        def action_no(self) -> None:
+            self.dismiss(False)
 
     class AskBox(TextArea):
         """The ask box: multi-line, grows with its text. Enter sends; Ctrl+J or Shift+Enter adds a line."""
@@ -119,7 +150,10 @@ def make_app(here: str | None = None):
         #mid { height: 1fr; }
         #right { width: 44; }
         #perms { height: 1fr; border: round $warning; }
-        #map { height: 1fr; border: round $accent; }
+        #mapbox { height: 2fr; border: round $accent; }
+        #maphead { height: 1; }
+        #maptree { height: 1fr; }
+        #mapdetail { height: 9; border-top: solid $accent; overflow-y: auto; }
         #hint { height: 1; color: $text-muted; }
         #ask { height: auto; min-height: 3; max-height: 12; border: round $accent; }
         #ask:focus { border: round $success; }
@@ -131,6 +165,9 @@ def make_app(here: str | None = None):
             Binding("a", "allow", "allow"), Binding("d", "deny", "deny"),
             Binding("i", "interrupt", "interrupt"), Binding("r", "renew", "reincarnate"),
             Binding("s", "toggle", "start/stop"), Binding("m", "map", "map"),
+            Binding("f", "map_filter", "map filter", show=False), Binding("R", "map_recall", "recall", show=False),
+            Binding("L", "map_loud", "mark loud", show=False), Binding("X", "map_fork", "reincarnate before",
+                                                                         show=False),
             Binding("y", "yank", "copy reply"), Binding("Y", "yank_code", "copy code", show=False),
             Binding("question_mark", "help", "help"), Binding("q", "quit", "quit"),
             Binding("escape", "leave_ask", "leave the ask box", show=False),
@@ -148,6 +185,11 @@ def make_app(here: str | None = None):
             self.running: dict[str, bool] = {}
             self.histories: set = set()  # instances whose past was loaded once
             self.last_reply: dict[str, str] = {}
+            self.map_data: dict = {}
+            self.map_sig: str | None = None
+            self.map_filter = "all"
+            self.expanded: dict[str, set] = {}  # instance -> run handles left open, kept across rebuilds
+            self.cursor: dict[str, str] = {}  # instance -> handle under the cursor
 
         def compose(self) -> ComposeResult:
             with Horizontal():
@@ -157,7 +199,10 @@ def make_app(here: str | None = None):
                     yield AskBox(id="ask", soft_wrap=True, show_line_numbers=False)
                 with Vertical(id="right"):
                     yield ListView(id="perms")
-                    yield Static("", id="map")
+                    with Vertical(id="mapbox"):
+                        yield Static("", id="maphead")
+                        yield Tree("context", id="maptree")
+                        yield Static("", id="mapdetail")
             yield Static("↑↓ pick a familiar · type + Enter to ask (Ctrl+J: new line) · Esc, then a/d to answer "
                          "the queue · ? help", id="hint")
             yield Footer()
@@ -165,7 +210,9 @@ def make_app(here: str | None = None):
         def on_mount(self) -> None:
             self.query_one("#left").border_title = "instances"
             self.query_one("#perms").border_title = "waiting on you"
-            self.query_one("#map").border_title = "context map"
+            self.query_one("#mapbox").border_title = "context map"
+            tree = self.query_one("#maptree", Tree)
+            tree.show_root, tree.auto_expand = False, False
             self.query_one("#ask").border_title = "ask"
             self.refresh_instances()
             self.refresh_perms()
@@ -293,7 +340,7 @@ def make_app(here: str | None = None):
                 left = ", ".join(ev.get("left") or []) or "nothing"
                 self.say(name, f"⟲ reincarnated; left behind {left}")
                 if name == self.selected:
-                    self.action_map()
+                    self.refresh_map()
             elif kind == "error":
                 self.say(name, f"! {ev.get('error')}")
             elif kind == "bus_held":
@@ -305,6 +352,8 @@ def make_app(here: str | None = None):
                     self.say(name, ev["reply"])
                 self.streamed.discard(ev.get("id"))
                 self.say(name, "")
+                if name == self.selected:
+                    self.refresh_map()  # rebuilds only if the page table changed
             if kind in ("started", "done", "error", "ready", "reincarnated", "bus_held", "bus_wake"):
                 self.refresh_instances()
                 self.refresh_perms()
@@ -358,7 +407,7 @@ def make_app(here: str | None = None):
 
         def check_action(self, action: str, parameters) -> bool | None:
             if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit", "yank",
-                          "yank_code") \
+                          "yank_code", "map_filter", "map_recall", "map_loud", "map_fork") \
                     and isinstance(self.focused, AskBox):
                 return False
             return True
@@ -438,9 +487,112 @@ def make_app(here: str | None = None):
             self.refresh_instances()
 
         def action_map(self) -> None:
-            if self.selected:
-                r = request({"op": "pages", "name": self.selected})
-                self.query_one("#map", Static).update(str(r.get("pages") if r.get("ok") else r.get("error")))
+            self.refresh_map(force=True)
+
+        # ---- the context map ----
+        def refresh_map(self, force: bool = False) -> None:
+            if not self.selected:
+                return
+            r = request({"op": "map", "name": self.selected})
+            if not r.get("ok"):
+                self.query_one("#maphead", Static).update(str(r.get("error") or "no map"))
+                return
+            m = {k: v for k, v in r.items() if k != "ok"}
+            sig = self.selected + self.map_filter + mv.signature(m)
+            if sig == self.map_sig and not force:
+                return  # rebuild only when the page table changed
+            self.map_data, self.map_sig = m, sig
+            self.build_tree()
+
+        def build_tree(self) -> None:
+            name, m = self.selected, self.map_data
+            tree = self.query_one("#maptree", Tree)
+            if tree.cursor_node is not None and isinstance(tree.cursor_node.data, dict):
+                h = tree.cursor_node.data.get("handle")
+                if h:
+                    self.cursor[name] = h
+            opened = self.expanded.setdefault(name, set())
+            self.query_one("#maphead", Static).update(mv.header(m, self.map_filter))
+            tree.clear()
+            if m.get("runs"):
+                tree.root.add_leaf(mv.base_label(m), data={"kind": "base"})
+            target = None
+            for run in mv.visible(m.get("runs") or [], self.map_filter):
+                if run.get("loud"):
+                    node = tree.root.add(mv.run_label(run), data={"kind": "run", **run}, allow_expand=False)
+                else:
+                    node = tree.root.add(mv.run_label(run), data={"kind": "run", **run},
+                                         expand=run["handle"] in opened)
+                    for it in run.get("items") or []:
+                        node.add_leaf(mv.turn_label(it), data={"kind": "turn", **it, "handle": run["handle"]})
+                if run["handle"] == self.cursor.get(name):
+                    target = node
+            def land():  # after layout: a node has no line to move to before then
+                if target is not None:
+                    tree.move_cursor(target)
+                self.show_detail(tree.cursor_node)
+            self.call_after_refresh(land)
+
+        def show_detail(self, node) -> None:
+            data = node.data if node is not None and isinstance(node.data, dict) else None
+            kind = (data or {}).get("kind", "root")
+            self.query_one("#mapdetail", Static).update(mv.detail(kind, data, self.map_data))
+
+        def on_tree_node_highlighted(self, event) -> None:
+            self.show_detail(event.node)
+
+        def on_tree_node_expanded(self, event) -> None:
+            if isinstance(event.node.data, dict) and event.node.data.get("handle"):
+                self.expanded.setdefault(self.selected, set()).add(event.node.data["handle"])
+
+        def on_tree_node_collapsed(self, event) -> None:
+            if isinstance(event.node.data, dict) and event.node.data.get("handle"):
+                self.expanded.setdefault(self.selected, set()).discard(event.node.data["handle"])
+
+        def on_tree_node_selected(self, event) -> None:
+            data = event.node.data if isinstance(event.node.data, dict) else None
+            self.push_screen(Detail(mv.detail((data or {}).get("kind", "root"), data, self.map_data)))
+
+        def _run(self) -> dict | None:
+            node = self.query_one("#maptree", Tree).cursor_node
+            data = node.data if node is not None and isinstance(node.data, dict) else {}
+            if data.get("kind") == "turn":
+                return next((r for r in self.map_data.get("runs") or [] if r["handle"] == data["handle"]), None)
+            return data if data.get("kind") == "run" else None
+
+        def action_map_filter(self) -> None:
+            self.map_filter = mv.FILTERS[(mv.FILTERS.index(self.map_filter) + 1) % len(mv.FILTERS)]
+            self.map_sig = None
+            self.build_tree()
+
+        def action_map_recall(self) -> None:
+            run = self._run()
+            if not run:
+                return self.notify("pick a run in the map first", severity="warning")
+            if run.get("loud"):
+                return self.notify("a loud run loads only if Kohl raises it, in their own words", severity="warning")
+            r = request({"op": "recall", "name": self.selected, "handle": run["handle"]})
+            self.notify(f"recalling {run['handle']}" if r.get("ok") else str(r.get("error")))
+
+        def action_map_loud(self) -> None:
+            run = self._run()
+            if run and not run.get("loud"):
+                r = request({"op": "loud", "name": self.selected, "handle": run["handle"]})
+                self.notify(f"{run['handle']} marked loud" if r.get("ok") else str(r.get("error")))
+                self.refresh_map(force=True)
+
+        def action_map_fork(self) -> None:
+            run = self._run()
+            if not run:
+                return self.notify("pick a run in the map first", severity="warning")
+            name, h = self.selected, run["handle"]
+
+            def go(yes):
+                if yes:
+                    r = request({"op": "fork_before", "name": name, "handle": h})
+                    self.notify(f"{name} continues from before {h} on its next ask" if r.get("ok") else "not running")
+            self.push_screen(Confirm(f"Reincarnate {name} from just before {h}? That run and everything after it "
+                                     "become pages (recallable by handle)."), go)
 
     return Cockpit()
 
