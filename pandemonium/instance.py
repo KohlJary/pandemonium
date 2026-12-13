@@ -1,0 +1,123 @@
+"""One daemon instance: a worker process that pandemoniumd starts and keeps alive. It owns one Pane (one SDK
+session, with reincarnation) and talks to the supervisor in JSON lines on stdin/stdout.
+
+  python -m pandemonium.instance NAME     (run by pandemoniumd, not by hand)
+
+From the supervisor: {"op": "ask", "id", "text"} | {"op": "perm_answer", "pid", "allow", "why"?}
+                     | {"op": "interrupt"}
+To the supervisor:   {"ev": "ready", "sid"} | {"ev": "started", "id"} | {"ev": "text", "id", "text"} | {"ev": "perm", "pid", "tool", "input"}
+                     | {"ev": "reincarnated", "from", "left"} | {"ev": "done", "id", "reply", "sid"}
+                     | {"ev": "error", "id", "error"}
+
+Asks run one at a time, in order. Every tool call Claude Code would ask about goes up as a "perm" event and
+waits for an answer from a person at a client; the supervisor denies it when nobody answers in time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import uuid
+
+from . import wire
+from .registry import load
+
+
+class Worker:
+    def __init__(self, name: str, out=None):
+        self.name = name
+        self.spec = load(name)
+        self.out = out or sys.stdout.buffer
+        self.waiting: dict = {}  # pid -> future
+        self.current: str | None = None
+
+    def emit(self, **ev) -> None:
+        self.out.write(wire.dumps(ev))
+        self.out.flush()
+
+    async def can_use_tool(self, tool_name, tool_input, context):
+        from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+        pid = uuid.uuid4().hex[:12]
+        fut = asyncio.get_running_loop().create_future()
+        self.waiting[pid] = fut
+        self.emit(ev="perm", pid=pid, id=self.current, tool=tool_name, input=tool_input)
+        try:
+            ans = await fut
+        finally:
+            self.waiting.pop(pid, None)
+        if ans.get("allow"):
+            return PermissionResultAllow()
+        return PermissionResultDeny(message=ans.get("why") or "A person declined this tool call.")
+
+    def make_pane(self):
+        from .pane import Pane
+        from daedalus_hookkit import pages as pg
+        cfg = pg.config()
+        cfg.update(self.spec.get("page_config") or {})
+        return Pane(self.spec["cwd"], self.spec.get("model"), cfg, can_use_tool=self.can_use_tool,
+                    persona=self.spec.get("persona_text"), sid=self.spec.get("sid"),
+                    on_event=lambda kind, info: self.emit(ev=kind, id=self.current, **{
+                        "from": info.get("from"), "left": info.get("left")}))
+
+    async def run(self, reader) -> None:
+        pane = self.make_pane()
+        asks: asyncio.Queue = asyncio.Queue()
+
+        async def serve():
+            while True:
+                req = await asks.get()
+                self.current = req.get("id")
+                self.emit(ev="started", id=self.current)
+                try:
+                    reply = await pane.send(str(req.get("text") or ""))
+                    self.emit(ev="done", id=self.current, reply=reply, sid=pane.sid)
+                except Exception as e:  # one failed ask must not take the instance down
+                    self.emit(ev="error", id=self.current, error=f"{type(e).__name__}: {e}")
+                self.current = None
+
+        task = asyncio.create_task(serve())
+        self.emit(ev="ready", sid=pane.sid)
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                msg = wire.loads(line)
+                if not msg:
+                    continue
+                if msg.get("op") == "ask":
+                    await asks.put(msg)
+                elif msg.get("op") == "interrupt":
+                    if self.current and pane.client is not None:
+                        await pane.client.interrupt()
+                elif msg.get("op") == "perm_answer":
+                    fut = self.waiting.get(msg.get("pid"))
+                    if fut and not fut.done():
+                        fut.set_result(msg)
+        finally:
+            task.cancel()
+            await pane.close()
+
+
+async def _stdin_reader():
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=wire.LIMIT)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    return reader
+
+
+def main(argv=None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 1:
+        print(json.dumps({"ev": "error", "error": "usage: python -m pandemonium.instance NAME"}))
+        sys.exit(2)
+
+    async def go():
+        await Worker(argv[0]).run(await _stdin_reader())
+
+    asyncio.run(go())
+
+
+if __name__ == "__main__":
+    main()

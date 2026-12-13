@@ -45,19 +45,23 @@ def transcript_path(cwd: str, sid: str) -> Path:
 
 class Pane:
     def __init__(self, cwd: str, model: str | None = None, cfg: dict | None = None, can_use_tool=None,
-                 setting_sources=("user", "project", "local"), on_event=None, plan_login=True):
+                 setting_sources=("user", "project", "local"), on_event=None, plan_login=True,
+                 persona: str | None = None, sid: str | None = None):
         self.cwd = str(Path(cwd).resolve())
         self.model = model
         self.cfg = cfg or pg.config()
         self.can_use_tool = can_use_tool
         self.setting_sources = list(setting_sources)
         self.on_event = on_event or (lambda kind, info: None)
-        self.sid: str | None = None
+        self.sid: str | None = sid
+        self.persona = persona  # appended to Claude Code's system prompt
         self.client: ClaudeSDKClient | None = None
         self.lives: list = []  # [{"from": sid, "to": sid, "left": [handles], "fork_at": uuid}]
         self.dropped_auth = use_plan_login() if plan_login else []
 
     def _options(self, **kw) -> ClaudeAgentOptions:
+        if self.persona:
+            kw.setdefault("system_prompt", {"type": "preset", "preset": "claude_code", "append": self.persona})
         return ClaudeAgentOptions(cwd=self.cwd, model=self.model, can_use_tool=self.can_use_tool,
                                   setting_sources=self.setting_sources, **kw)
 

@@ -1,0 +1,346 @@
+"""pandemoniumd: the supervisor. It keeps every daemon instance alive as its own worker process, so they
+outlive any terminal, and serves thin clients (the `pan` CLI, the TUI to come) on a Unix socket only this
+user can open.
+
+  python -m pandemonium.daemon        (or the pandemoniumd user service)
+
+Client requests, one JSON line each; replies are JSON lines, ending with {"ok": ...} or a stream:
+  {"op": "ls"}                              instances: running, busy, queued, sid, restarts
+  {"op": "start"|"stop"|"restart", "name"}
+  {"op": "ask", "name", "text"}             streams that ask's events, ends with done/error
+  {"op": "interrupt", "name"}               stop the instance's current turn
+  {"op": "perms"}                           tool calls waiting on a person
+  {"op": "answer", "pid", "allow", "why"?}  a person's answer to one
+  {"op": "watch"}                           every event from every instance, until the client hangs up
+
+Attended only (spec step 5 isn't built): every tool call Claude Code would ask about waits for a person at
+a client, and is denied after perm_timeout seconds with nobody answering. The log keeps metadata (who,
+what op, which tool, sizes), never message text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import struct
+import sys
+import time
+import uuid
+
+from . import registry, wire
+
+PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
+BACKOFF = (1, 2, 5, 15, 60)
+
+
+def log(name: str, **kw) -> None:
+    d = wire.state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / "pandemoniumd.log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": round(time.time(), 3), "who": name, **kw}) + "\n")
+
+
+class Instance:
+    def __init__(self, sup: "Supervisor", name: str):
+        self.sup, self.name = sup, name
+        self.proc: asyncio.subprocess.Process | None = None
+        self.want = False
+        self.restarts = 0
+        self.busy: str | None = None
+        self.queued = 0
+        self.sid = registry.state(name).get("sid")
+        self.task: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        self.want = True
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self._keep_alive())
+
+    async def stop(self) -> None:
+        self.want = False
+        if self.proc and self.proc.returncode is None:
+            self.proc.terminate()
+            try:
+                await asyncio.wait_for(self.proc.wait(), 10)
+            except asyncio.TimeoutError:
+                self.proc.kill()
+        if self.task:
+            await asyncio.gather(self.task, return_exceptions=True)
+
+    async def _keep_alive(self) -> None:
+        fails = 0
+        while self.want:
+            began = time.time()
+            self.proc = await asyncio.create_subprocess_exec(
+                *self.sup.worker_cmd(self.name), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=wire.LIMIT, env=self.sup.worker_env())
+            log(self.name, op="spawn", pid=self.proc.pid)
+            await self._read(self.proc)
+            code = await self.proc.wait()
+            self.sup.fail_open(self.name, f"the instance exited ({code})")
+            self.busy, self.queued = None, 0
+            if not self.want:
+                break
+            self.restarts += 1
+            fails = 0 if time.time() - began > 300 else fails + 1
+            delay = BACKOFF[min(fails, len(BACKOFF) - 1)]
+            log(self.name, op="exit", code=code, restart_in=delay)
+            await asyncio.sleep(delay)
+
+    async def _read(self, proc) -> None:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                return
+            ev = wire.loads(line)
+            if not ev:
+                continue
+            ev["name"] = self.name
+            kind = ev.get("ev")
+            if kind == "ready":
+                self.sid = ev.get("sid") or self.sid
+            elif kind == "started":
+                self.busy = ev.get("id")
+            elif kind in ("done", "error"):
+                self.busy = None
+                if ev.get("sid"):
+                    self.sid = ev["sid"]
+                    registry.save_state(self.name, sid=self.sid)
+            elif kind == "perm":
+                self.sup.perm_opened(self.name, ev)
+            log(self.name, op=kind, id=ev.get("id"), tool=ev.get("tool"),
+                chars=len(ev.get("reply") or ev.get("text") or "") or None, left=ev.get("left"))
+            self.sup.broadcast(ev)
+
+    def send(self, msg: dict) -> bool:
+        if not self.proc or self.proc.returncode is not None or not self.proc.stdin:
+            return False
+        self.proc.stdin.write(wire.dumps(msg))
+        return True
+
+    def ask(self, text: str) -> str | None:
+        aid = uuid.uuid4().hex[:12]
+        if not self.send({"op": "ask", "id": aid, "text": text}):
+            return None
+        self.queued += 1
+        return aid
+
+    def info(self) -> dict:
+        running = bool(self.proc and self.proc.returncode is None)
+        return {"name": self.name, "running": running, "busy": self.busy, "queued": self.queued,
+                "sid": self.sid, "restarts": self.restarts}
+
+
+class Supervisor:
+    def __init__(self, worker_cmd=None):
+        self._worker_cmd = worker_cmd
+        self.instances: dict = {}
+        self.watchers: set = set()
+        self.perms: dict = {}  # pid -> {"name", "tool", "input", "id", "at", "timer"}
+
+    def worker_cmd(self, name: str) -> list:
+        return (self._worker_cmd or [sys.executable, "-m", "pandemonium.instance"]) + [name]
+
+    def worker_env(self) -> dict:
+        env = dict(os.environ)
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):  # the plan login, never the key
+            env.pop(k, None)
+        return env
+
+    def get(self, name: str) -> Instance:
+        if name not in registry.names():
+            raise KeyError(f"no instance named {name!r} (add {registry.instances_dir()}/{name}.json)")
+        if name not in self.instances:
+            self.instances[name] = Instance(self, name)
+        return self.instances[name]
+
+    # --- events and permissions ------------------------------------------------------------------
+
+    def broadcast(self, ev: dict) -> None:
+        kind = ev.get("ev")
+        if kind in ("done", "error") and ev.get("name") in self.instances:
+            inst = self.instances[ev["name"]]
+            inst.queued = max(0, inst.queued - 1)
+        for q in list(self.watchers):
+            q.put_nowait(ev)
+
+    def perm_opened(self, name: str, ev: dict) -> None:
+        pid = ev["pid"]
+        timer = asyncio.get_running_loop().call_later(PERM_TIMEOUT, self.answer, pid, False,
+                                                      "Nobody answered in time, so it was denied.")
+        self.perms[pid] = {"name": name, "tool": ev.get("tool"), "input": ev.get("input"), "id": ev.get("id"),
+                           "at": time.time(), "timer": timer}
+        inst = self.instances.get(name)
+        if inst and ev.get("id"):
+            inst.busy = ev["id"]
+
+    def answer(self, pid: str, allow: bool, why: str | None = None) -> bool:
+        p = self.perms.pop(pid, None)
+        if not p:
+            return False
+        p["timer"].cancel()
+        inst = self.instances.get(p["name"])
+        if inst:
+            inst.send({"op": "perm_answer", "pid": pid, "allow": bool(allow), "why": why})
+        log(p["name"], op="answer", tool=p["tool"], allow=bool(allow), timed_out=why is not None and not allow)
+        self.broadcast({"ev": "answered", "name": p["name"], "pid": pid, "allow": bool(allow)})
+        return True
+
+    def fail_open(self, name: str, why: str) -> None:
+        """An instance went away: drop its waiting permissions (nothing to answer them) and end its asks."""
+        for pid in [k for k, p in self.perms.items() if p["name"] == name]:
+            self.perms.pop(pid)["timer"].cancel()
+        inst = self.instances.get(name)
+        if inst and inst.queued:
+            self.broadcast({"ev": "error", "name": name, "id": None, "error": why, "all": True})
+
+    # --- clients ---------------------------------------------------------------------------------
+
+    async def handle(self, reader, writer) -> None:
+        sock = writer.get_extra_info("socket")
+        try:
+            creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            _, uid, _ = struct.unpack("3i", creds)
+        except OSError:
+            uid = -1
+        if uid != os.getuid():
+            writer.close()
+            return
+
+        def say(obj):
+            writer.write(wire.dumps(obj))
+
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                req = wire.loads(line) or {}
+                try:
+                    done = await self.request(req, say, writer)
+                except KeyError as e:
+                    say({"ok": False, "error": str(e.args[0])})
+                    done = False
+                except Exception as e:
+                    say({"ok": False, "error": f"{type(e).__name__}: {e}"})
+                    done = False
+                await writer.drain()
+                if done:
+                    break
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+
+    async def request(self, req: dict, say, writer) -> bool:
+        op = req.get("op")
+        if op == "ls":
+            out = []
+            for n in registry.names():
+                out.append(self.instances[n].info() if n in self.instances else
+                           {"name": n, "running": False, "busy": None, "queued": 0,
+                            "sid": registry.state(n).get("sid"), "restarts": 0})
+            say({"ok": True, "instances": out})
+        elif op in ("start", "stop", "restart"):
+            inst = self.get(str(req.get("name")))
+            if op in ("stop", "restart"):
+                await inst.stop()
+            if op in ("start", "restart"):
+                await inst.start()
+            log(inst.name, op=op)
+            say({"ok": True, **inst.info()})
+        elif op == "ask":
+            inst = self.get(str(req.get("name")))
+            await inst.start()
+            for _ in range(100):
+                if inst.proc and inst.proc.returncode is None:
+                    break
+                await asyncio.sleep(0.05)
+            q: asyncio.Queue = asyncio.Queue()
+            self.watchers.add(q)
+            try:
+                aid = inst.ask(str(req.get("text") or ""))
+                if not aid:
+                    say({"ok": False, "error": f"{inst.name} isn't running"})
+                    return False
+                log(inst.name, op="ask", id=aid, chars=len(str(req.get("text") or "")))
+                say({"ok": True, "id": aid, "queued": inst.queued - 1})
+                await writer.drain()
+                while True:
+                    ev = await q.get()
+                    if ev.get("name") != inst.name:
+                        continue
+                    if ev.get("id") == aid or ev.get("all"):
+                        say(ev)
+                        await writer.drain()
+                        if ev.get("ev") in ("done", "error"):
+                            return False
+            finally:
+                self.watchers.discard(q)
+        elif op == "interrupt":
+            inst = self.get(str(req.get("name")))
+            say({"ok": inst.send({"op": "interrupt"})})
+        elif op == "perms":
+            say({"ok": True, "perms": [{"pid": k, **{x: v for x, v in p.items() if x != "timer"}}
+                                       for k, p in self.perms.items()]})
+        elif op == "answer":
+            say({"ok": self.answer(str(req.get("pid")), bool(req.get("allow")), req.get("why"))})
+        elif op == "watch":
+            q = asyncio.Queue()
+            self.watchers.add(q)
+            say({"ok": True})
+            try:
+                while True:
+                    say(await q.get())
+                    await writer.drain()
+            finally:
+                self.watchers.discard(q)
+        else:
+            say({"ok": False, "error": f"unknown op {op!r}"})
+        return False
+
+    async def serve(self, path=None) -> None:
+        path = path or wire.socket_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        if path.exists():
+            path.unlink()
+        old = os.umask(0o177)
+        try:
+            server = await asyncio.start_unix_server(self.handle, path=str(path), limit=wire.LIMIT)
+        finally:
+            os.umask(old)
+        for n in registry.names():
+            try:
+                if registry.load(n).get("autostart"):
+                    await self.get(n).start()
+            except (OSError, ValueError) as e:
+                log(n, op="autostart_failed", error=str(e))
+        log("pandemoniumd", op="up", socket=str(path))
+        async with server:
+            await server.serve_forever()
+
+
+async def run_until_signalled(sup: Supervisor) -> None:
+    import signal
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(sup.serve())
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, task.cancel)
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    finally:
+        await asyncio.gather(*(i.stop() for i in sup.instances.values()), return_exceptions=True)
+        log("pandemoniumd", op="down")
+
+
+def main() -> None:
+    asyncio.run(run_until_signalled(Supervisor()))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,16 @@
+[Unit]
+Description=Pandemonium: the house's daemon supervisor
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/pandemonium/.venv/bin/python -m pandemonium.daemon
+# The plan login, never the API key (the supervisor strips it from workers too).
+UnsetEnvironment=ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

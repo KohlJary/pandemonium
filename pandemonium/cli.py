@@ -1,0 +1,120 @@
+"""pan: a thin client for pandemoniumd.
+
+  pan ls
+  pan start|stop|restart NAME
+  pan ask NAME "text"        prints the reply; tool calls it needs are asked here when on a terminal
+  pan interrupt NAME
+  pan perms                  tool calls waiting on a person, from any instance
+  pan allow PID | pan deny PID [why]
+  pan watch                  every event, as JSON lines
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+
+from . import wire
+
+
+def connect(path=None) -> socket.socket:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(str(path or wire.socket_path()))
+    except OSError:
+        sys.exit(f"pan: pandemoniumd isn't running ({path or wire.socket_path()})")
+    return s
+
+
+def lines(s: socket.socket):
+    buf = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            return
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            obj = wire.loads(line)
+            if obj is not None:
+                yield obj
+
+
+def one(req: dict) -> dict:
+    s = connect()
+    s.sendall(wire.dumps(req))
+    for obj in lines(s):
+        return obj
+    return {"ok": False, "error": "no reply"}
+
+
+def ask(name: str, text: str, out=sys.stdout, interactive=None) -> int:
+    interactive = sys.stdin.isatty() if interactive is None else interactive
+    s = connect()
+    s.sendall(wire.dumps({"op": "ask", "name": name, "text": text}))
+    for ev in lines(s):
+        if "ok" in ev and not ev["ok"]:
+            print(f"pan: {ev.get('error')}", file=sys.stderr)
+            return 1
+        kind = ev.get("ev")
+        if kind == "perm":
+            shown = json.dumps(ev.get("input"))[:300]
+            if interactive:
+                a = input(f"[{name} wants {ev.get('tool')} {shown} — allow? y/N] ").strip().lower()
+                one({"op": "answer", "pid": ev["pid"], "allow": a in ("y", "yes")})
+            else:
+                print(f"[{name} is waiting on {ev.get('tool')}: pan allow {ev['pid']}]", file=sys.stderr)
+        elif kind == "reincarnated":
+            print(f"[{name} reincarnated; left behind {', '.join(ev.get('left') or [])}]", file=sys.stderr)
+        elif kind == "done":
+            print(ev.get("reply") or "", file=out)
+            return 0
+        elif kind == "error":
+            print(f"pan: {ev.get('error')}", file=sys.stderr)
+            return 1
+    return 1
+
+
+def main(argv=None) -> int:
+    a = sys.argv[1:] if argv is None else argv
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    cmd = a[0]
+    if cmd == "ls":
+        r = one({"op": "ls"})
+        for i in r.get("instances", []):
+            state = ("busy" if i["busy"] else "idle") if i["running"] else "stopped"
+            print(f"{i['name']:16} {state:8} queued={i['queued']} restarts={i['restarts']} "
+                  f"sid={(i['sid'] or '-')[:8]}")
+        return 0 if r.get("ok") else 1
+    if cmd in ("start", "stop", "restart", "interrupt") and len(a) == 2:
+        r = one({"op": cmd, "name": a[1]})
+    elif cmd == "ask" and len(a) >= 3:
+        return ask(a[1], " ".join(a[2:]))
+    elif cmd == "perms":
+        r = one({"op": "perms"})
+        for p in r.get("perms", []):
+            print(f"{p['pid']}  {p['name']:12} {p['tool']:10} {json.dumps(p.get('input'))[:120]}")
+        return 0
+    elif cmd in ("allow", "deny") and len(a) >= 2:
+        r = one({"op": "answer", "pid": a[1], "allow": cmd == "allow",
+                 "why": " ".join(a[2:]) or None})
+    elif cmd == "watch":
+        s = connect()
+        s.sendall(wire.dumps({"op": "watch"}))
+        for ev in lines(s):
+            print(json.dumps(ev), flush=True)
+        return 0
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if not r.get("ok"):
+        print(f"pan: {r.get('error') or 'failed'}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
