@@ -7,8 +7,8 @@
    "page_config": {...},         optional: loud_cues etc. for this instance; never printed
    "autostart": true,            optional: pandemoniumd starts it at boot
    "tier": "familiar"}           optional: "familiar" (a persona, memory and hooks riding on Claude Code, bound
-                                 to a person or a practice) or "daemon" (full daemon-core). Promotion is growth,
-                                 not a fork. Shown in `pan ls`; nothing else reads it yet.
+                                 to a person or a practice) or "daemon" (full daemon-core). Staying a familiar is
+                                 by design. Shown in `pan ls`; nothing else reads it yet.
 
 The last session id lives in ~/.local/state/pandemonium/NAME.json so a restarted instance resumes it, unless
 its persona, model or cwd changed: then it starts a new session seeded with the old one's page table.

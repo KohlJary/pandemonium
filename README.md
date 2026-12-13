@@ -76,8 +76,9 @@ House words, so we stop overloading one:
 - A **daemon** runs on the full daemon-core architecture: a self-model, memory, drives, a life of its
   own. Cass is one.
 
-A familiar can be promoted to a daemon, and that's growth, not a fork. Pandemonium hosts both; an
-instance file can say which (`"tier"`). "A house of daemons" stays the loose pitch.
+A familiar can set itself up as a daemon, but staying outside the core is the point: it keeps
+familiars light and flexible for nuts-and-bolts work. Pandemonium hosts both; an instance file can say
+which (`"tier"`). "A house of daemons" stays the loose pitch.
 
 ## What works today
 
