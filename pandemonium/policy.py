@@ -67,9 +67,13 @@ GATES = [
      "outward: the house's channels"),
     (re.compile(r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b"), "outward: a publish"),
     (re.compile(r"\b(ssh|scp|sftp|rsync)\b.*@|\b(mail|sendmail|mutt)\b"), "outward: a remote host or mail"),
+    (re.compile(r"\b(stripe|paypal|checkout|purchase|invoice|payment)\b", re.I), "money"),
+]
+COMMANDS = re.compile(r"^(Bash|WebFetch|mcp__.*)$")  # the gates above read actions, never a file path
+# Data gates hold for every tool, a Read included.
+DATA_GATES = [
     (re.compile(r"cass-vessel/backend/data|\bcass\.db\b|/chroma\b|cass-vessel/.*\bdata/"), "Cass's data"),
     (re.compile(r"robokohl[-.]family"), "the family room"),
-    (re.compile(r"\b(stripe|paypal|checkout|purchase|invoice|payment)\b", re.I), "money"),
 ]
 MCP_OUTWARD = re.compile(r"(send|post|reply|forward|publish|create|update|delete|upload|share|pay|order|"
                          r"purchase|label|trash|draft)", re.I)
@@ -140,7 +144,7 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str) -> tuple[str | N
             return "deny", rule.get("why") or "the policy walls this off"
 
     # 2. gates
-    for pat, why in GATES:
+    for pat, why in DATA_GATES + (GATES if COMMANDS.match(tool) else []):
         if pat.search(text):
             return "ask", why
     if tool.startswith("mcp__") and MCP_OUTWARD.search(tool.split("__")[-1]):

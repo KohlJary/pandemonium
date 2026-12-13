@@ -97,3 +97,11 @@ def test_the_eval_wall_is_refused_not_asked(tool, inp):
 def test_a_policy_can_add_walls():
     pol = {"allow": [{"tool": "*"}], "deny": [{"tool": "*", "contains": "secrets/", "why": "secrets"}]}
     assert d("Read", {"file_path": f"{CWD}/secrets/key"}, pol) == ("deny", "secrets")
+
+
+def test_outward_gates_read_commands_not_file_paths():
+    pol = {"allow": [{"tool": "Read"}, {"tool": "Edit"}]}
+    assert d("Read", {"file_path": "~/babelr/README.md"}, pol) == ("allow", "policy")
+    assert d("Edit", {"file_path": "~/house/payment-notes.md"}, pol) == ("allow", "policy")
+    assert d("Bash", {"command": "babelr send @x hi"}, pol)[0] == "ask"
+    assert d("Read", {"file_path": "~/cass/cass-vessel/backend/data/cass.db"}, pol) == ("ask", "Cass's data")
