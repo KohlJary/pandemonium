@@ -15,6 +15,7 @@
   pan watch                  every event, as JSON lines
   pan bus on|off [NAME]      the Babelr kill switch: off holds every DM (for one daemon, or all)
   pan held                   DMs the bus held instead of delivering, and why
+  pan pickup NAME on|off      the kill switch for taking approved Plans work (bus off stops it too)
 """
 
 from __future__ import annotations
@@ -138,6 +139,7 @@ def main(argv=None) -> int:
             extra = f" [{i['tier']}]" if i.get("tier") else ""
             extra += f" policy={policy.preset_name(i['name'])}"
             extra += f" held={i['held']}" if i.get("held") else ""
+            extra += f" pickup={i['pickup']}" if i.get("pickup") else ""
             extra += "".join(f"  owner {o} is DOWN" for o in i.get("owners_down") or [])
             print(f"{i['name']:16} {state:8} queued={i['queued']} restarts={i['restarts']} "
                   f"sid={(i['sid'] or '-')[:8]}{extra}")
@@ -165,6 +167,13 @@ def main(argv=None) -> int:
                  "why": " ".join(a[2:]) or None})
     elif cmd == "bus" and len(a) in (2, 3) and a[1] in ("on", "off"):
         r = one({"op": "bus", "on": a[1] == "on", "name": a[2] if len(a) == 3 else None})
+    elif cmd == "pickup" and len(a) == 3 and a[2] in ("on", "off"):
+        if a[2] == "on" and os.environ.get("PANDEMONIUM_INSTANCE"):
+            print("pan: pickup is turned on by a person, not from inside an instance", file=sys.stderr)
+            return 1
+        r = one({"op": "pickup", "name": a[1], "on": a[2] == "on"})
+        if r.get("ok") and not r.get("configured"):
+            print(f'{a[1]} has no "pickup" in its instance file, so there is nothing to run either way')
     elif cmd == "held":
         r = one({"op": "held"})
         groups: dict = {}

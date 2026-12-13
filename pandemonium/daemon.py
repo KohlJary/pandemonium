@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import bus, owners, registry, wire
+from . import bus, owners, pickup, registry, wire
 
 PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
@@ -423,6 +423,27 @@ class Supervisor:
         self.waiters: dict = {}  # ask id -> future, for asks the supervisor makes itself (the bus)
         self.links: dict = {}  # name -> bus.Link
         self.held: list = []  # DMs the bus didn't deliver: who, which daemon, why. Never their text.
+        self.pickups: dict = {}  # name -> pickup.Pickup, for instances that take approved Plans work
+        self.last_active: dict = {}  # name -> when it last did anything (pickup waits for a quiet spell)
+
+
+    log = staticmethod(lambda name, **kw: log(name, **kw))
+
+    async def ask_and_wait(self, name: str, text: str, timeout: float) -> dict | None:
+        """Ask an instance and wait for its done/error event; on timeout interrupt it and return None."""
+        inst = self.get(name)
+        await self.ensure(inst)
+        aid = inst.ask(text)
+        if not aid:
+            return {"ev": "error", "error": f"{name} isn't running"}
+        fut = asyncio.get_running_loop().create_future()
+        self.waiters[aid] = fut
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            self.waiters.pop(aid, None)
+            inst.send({"op": "interrupt"})
+            return None
 
     def worker_cmd(self, name: str) -> list:
         return (self._worker_cmd or [sys.executable, "-m", "pandemonium.instance"]) + [name]
@@ -459,6 +480,8 @@ class Supervisor:
 
     def broadcast(self, ev: dict) -> None:
         kind = ev.get("ev")
+        if ev.get("name"):
+            self.last_active[ev["name"]] = time.time()
         if kind in ("done", "error") and ev.get("name") in self.instances:
             inst = self.instances[ev["name"]]
             inst.queued = max(0, inst.queued - 1)
@@ -642,6 +665,9 @@ class Supervisor:
                 except (OSError, ValueError):
                     i["tier"] = None
                 i["held"] = sum(1 for h in self.held if h["name"] == i["name"])
+                pk = self.pickups.get(i["name"])
+                i["pickup"] = None if not pk else ("off" if pickup.is_off(i["name"]) else
+                                                   f"working {pk.current[:8]}" if pk.current else "on")
                 link = self.links.get(i["name"])
                 acct = link.pol["member"] if link else None
                 i["owners_down"] = sorted({c["owner"] for c in owners.claims() if c["account"] == acct
@@ -732,6 +758,12 @@ class Supervisor:
             bus.set_off(name, not req.get("on"))
             log(name or "*", op="bus_on" if req.get("on") else "bus_off")
             say({"ok": True, "links": {n: l.connected for n, l in self.links.items()}})
+        elif op == "pickup":
+            name = str(req.get("name") or "")
+            self.get(name)
+            pickup.set_off(name, not req.get("on"))
+            log(name, op="pickup_on" if req.get("on") else "pickup_off")
+            say({"ok": True, "configured": name in self.pickups, "off": pickup.is_off(name)})
         elif op == "held":
             say({"ok": True, "held": self.held[-50:]})
         elif op == "watch":
@@ -768,6 +800,10 @@ class Supervisor:
                 if pol:
                     self.links[n] = bus.Link(n, pol, self.bus_deliver)
                     self.links[n].start()
+                pk = pickup.config(spec)
+                if pk:
+                    self.pickups[n] = pickup.Pickup(self, n, pk)
+                    self.pickups[n].start()
             except (OSError, ValueError) as e:
                 log(n, op="autostart_failed", error=str(e))
         log("pandemoniumd", op="up", socket=str(path))
@@ -794,6 +830,7 @@ async def run_until_signalled(sup: Supervisor) -> None:
         pass
     finally:
         await asyncio.gather(*(l.stop() for l in sup.links.values()), return_exceptions=True)
+        await asyncio.gather(*(p.stop() for p in sup.pickups.values()), return_exceptions=True)
         await asyncio.gather(*(i.stop() for i in sup.instances.values()), return_exceptions=True)
         log("pandemoniumd", op="down")
 
