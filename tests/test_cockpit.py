@@ -59,3 +59,29 @@ def test_cockpit_lists_asks_and_clears_the_permission_queue(env):  # noqa: F811
             asyncio.run_coroutine_threadsafe(down(sup, task), loop).result(10)
     asyncio.run(go())
     loop.call_soon_threadsafe(loop.stop)
+
+
+def test_history_shows_the_last_turns_and_hides_loud_ones(env, tmp_path, monkeypatch):  # noqa: F811
+    import json
+    from pandemonium import daemon, pane, registry
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    spec = json.loads((tmp_path / "cfg" / "instances" / "imp.json").read_text())
+    spec["page_config"] = {"loud_cues": ["zebra"]}
+    (tmp_path / "cfg" / "instances" / "imp.json").write_text(json.dumps(spec))
+    path = pane.transcript_path(spec["cwd"], "s1")
+    path.parent.mkdir(parents=True)
+
+    def user(text, ts):
+        return {"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}}
+
+    def bot(text, ts):
+        return {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": text}]}}
+    rows = [user("hello imp", "2026-12-13T01:00:00Z"), bot("hi there", "2026-12-13T01:00:05Z"),
+            user("about the zebra thing, privately", "2026-12-13T05:00:00Z"), bot("noted", "2026-12-13T05:00:05Z")]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    class Inst:
+        name, sid = "imp", "s1"
+    out = daemon.history(Inst())
+    assert out[0] == {"user": "hello imp", "reply": "hi there"}
+    assert list(out[1]) == ["loud"] and "zebra" not in json.dumps(out)

@@ -74,6 +74,8 @@ def make_app():
         #perms { height: 1fr; border: round $warning; }
         #map { height: 1fr; border: round $accent; }
         #hint { height: 1; color: $text-muted; }
+        #ask { height: 3; border: round $accent; }
+        #ask:focus { border: round $success; }
         """
         TITLE = "pandemonium"
         # Letter keys act only when the ask box isn't focused (Esc leaves it): typing "dress" must never
@@ -96,6 +98,7 @@ def make_app():
             self.sock = None  # the watch connection, closed on exit so its thread ends
             self.closing = False
             self.running: dict[str, bool] = {}
+            self.histories: set = set()  # instances whose past was loaded once
 
         def compose(self) -> ComposeResult:
             with Horizontal():
@@ -113,6 +116,7 @@ def make_app():
             self.query_one("#left").border_title = "instances"
             self.query_one("#perms").border_title = "waiting on you"
             self.query_one("#map").border_title = "context map"
+            self.query_one("#ask").border_title = "ask"
             self.refresh_instances()
             self.refresh_perms()
             self.watch_events()
@@ -160,6 +164,9 @@ def make_app():
             mid = self.query_one("#mid", RichLog)
             mid.clear()
             mid.border_title = name
+            if not self.logs.get(name) and name not in self.histories:
+                self.histories.add(name)
+                self.load_history(name)
             for line in self.logs.get(name, []):
                 mid.write(line)
             if not self.logs.get(name):
@@ -168,8 +175,25 @@ def make_app():
                 else:
                     mid.write(f"{name} is stopped. Type below and press Enter to wake it (it resumes its last "
                               f"session), or press Esc then s to start it idle.")
-            self.query_one("#ask", Input).placeholder = f"ask {name} (enter sends)"
+            ask = self.query_one("#ask", Input)
+            ask.placeholder = f"ask {name} (Enter sends)"
+            ask.border_title = f"ask {name}"
             self.action_map()
+
+        def load_history(self, name: str) -> None:
+            """The session's last few exchanges, so a pane isn't empty when the instance has a past."""
+            r = request({"op": "history", "name": name, "n": 6})
+            turns = r.get("turns") if r.get("ok") else []
+            if not turns:
+                return
+            lines = ["(earlier in this session)"]
+            for t in turns:
+                if t.get("loud"):
+                    lines.append(f"[loud page {t['loud']}: not shown]")
+                else:
+                    lines += [f"> {t.get('user')}", t.get("reply") or "", ""]
+            lines.append("(now)")
+            self.logs[name] = lines + self.logs.get(name, [])
 
         def say(self, name: str, line: str) -> None:
             self.logs.setdefault(name, []).append(line)

@@ -52,6 +52,49 @@ def page_table(inst) -> str:
     return pg.pages(inst.sid, ix, cfg, before_seg=ix["seg"] + 1) or "(one page so far)"
 
 
+def history(inst, n: int = 6) -> list:
+    """The last n exchanges of an instance's session, for a person opening the cockpit. A turn on a loud
+    page is never shown, only its handle: the same rule as the page table."""
+    from daedalus_hookkit import pages as pg
+    from .pane import transcript_path
+    if not inst.sid:
+        return []
+    spec = registry.load(inst.name)
+    path = transcript_path(spec["cwd"], inst.sid)
+    if not path.is_file():
+        return []
+    cfg = pg.config()
+    cfg.update(spec.get("page_config") or {})
+    ix = pg.update(inst.sid, path, cfg)
+    loud = {}
+    for r, is_loud in pg.flagged_runs(inst.sid, ix, cfg):
+        if is_loud:
+            for t in r["turns"]:
+                loud[t["i"]] = pg.handle(inst.sid, r)
+    turns: list = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            text = pg.user_text(ev)
+            if text is not None:
+                turns.append({"i": len(turns), "user": text, "reply": []})
+            elif ev.get("type") == "assistant" and turns and not ev.get("isSidechain"):
+                msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                for b in msg.get("content") or []:
+                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+                        turns[-1]["reply"].append(b["text"])
+    out = []
+    for t in turns[-n:]:
+        if t["i"] in loud:
+            out.append({"loud": loud[t["i"]]})
+        else:
+            out.append({"user": t["user"][:2000], "reply": "\n".join(t["reply"])[:4000]})
+    return out
+
+
 def log(name: str, **kw) -> None:
     d = wire.state_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -414,6 +457,9 @@ class Supervisor:
         elif op == "renew":
             inst = self.get(str(req.get("name")))
             say({"ok": inst.send({"op": "renew"})})
+        elif op == "history":
+            inst = self.get(str(req.get("name")))
+            say({"ok": True, "turns": await asyncio.to_thread(history, inst, int(req.get("n") or 6))})
         elif op == "pages":
             inst = self.get(str(req.get("name")))
             say({"ok": True, "pages": await asyncio.to_thread(page_table, inst)})
