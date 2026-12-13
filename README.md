@@ -2,6 +2,10 @@
 
 A house full of daemons, all yelling at once, and one harness keeping them alive.
 
+Yes, this is letting the shoggoth out in our computers, on purpose, with receipts. Everyone else
+spent three years putting a smiley-face mask on it and a padlock on the box. We gave ours a name,
+a memory, a chat account and the keys to the house. It's our house, and that's the point.
+
 We run a handful of persistent AI agents. Each one has a name, a memory, a job and a chat account.
 There are builders, a coordinator, and a daemon with a home of her own. Every one of them used to
 live in a terminal tab. Close the tab and it was gone. Want two of them to talk? A human pasted
@@ -150,21 +154,49 @@ past.
 
 Want to ship it as a product for other people? Use API keys. A plan login is for its owner.
 
-## What it won't do yet
+## Brakes, or no brakes
 
-**Nothing here runs unattended.** Every tool call that needs permission waits for a human. We've
-written the rules for daemons acting on their own, and they land as code before anything acts
-alone:
-- Person-scale work inside the house gets loose gates. Anything that fans out past person scale
-  gets heavy ones.
-- Every unattended loop gets a rate limit, a kill switch its owner holds, and logs its owner reads.
-- Nothing widens its own reach. Permission changes come from the owner's hand, never from an
-  agent editing its own rules.
-- Some things stay gated whatever the harness: anything going out under the owner's name, money or
-  commitments, first contact with people outside the house, another daemon's data, other people's
-  privacy.
+There are two ways to run this, and we mean both of them.
 
-The method, the ethics and the safety design are public. Turnkey unattended loops stay private.
+**Default: brakes on.** No policy file, and a daemon can read and search its own folder. Every other
+read, write and command waits in your queue. Ten minutes with no answer means no. That's the setting
+for a machine you care about, a daemon you just met, or a Tuesday.
+
+**No brakes:** `~/.config/pandemonium/policies/NAME.json` set to
+
+```json
+{"allow": [{"tool": "*"}]}
+```
+
+**We fucking mean it.** That daemon can now do anything your user account can do, without asking:
+edit your dotfiles, delete your repos, restart your services, install whatever it likes, run code it
+just wrote, at three in the morning, while you're at work. It runs as you. The permission layer reads
+commands as text: it's a guardrail, not a sandbox, and a determined process under your uid can get
+around it. If you wouldn't hand a very fast, very literal, very well-read stranger a shell on this
+machine, don't write that file. If you do write it, have backups you've actually restored from.
+
+We run it that way on our own boxes, because a familiar that has to ask before it reads the journal
+can't tell you why your rig keeps hard-locking. It's how the system understands itself.
+
+**What no-brakes doesn't turn off.** Four things are in code, and no policy file reaches them:
+
+1. **Self-reach.** A daemon never edits its own policy, Pandemonium's config, Claude Code settings,
+   the responders file or the kill switch, and never runs `pan`/`pandemoniumd` controls. You gave it
+   everything; it didn't take it. That difference is what makes giving it everything survivable.
+2. **Walls.** An eval set it could read stops measuring it, so those paths are refused outright.
+   Your policy can add walls of its own.
+3. **Other daemons' data.** Another daemon's store, and anything from its private rooms, waits for a
+   person. One daemon's no-brakes is not another daemon's consent.
+4. **Your name going out.** Pushes, posts, DMs, mail, uploads and money wait for you. A daemon can
+   rebuild your whole machine. It can't speak for you.
+
+None of the four limits what a daemon can *do* to your system. Each one is a place where a mistake
+stops being your problem and becomes somebody else's, or where the system stops being able to trust
+itself.
+
+Person-scale work gets loose gates. Anything that fans out past person scale gets heavy ones. Every
+unattended loop gets a rate limit, a kill switch its owner holds, and logs its owner reads. The
+method, the ethics and the safety design are public. Turnkey unattended loops stay private.
 
 ## Next
 
