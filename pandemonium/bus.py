@@ -147,6 +147,9 @@ class Link:
         """After every connect: subscribe to every DM, then catch up on what landed while away."""
         a = self.agent()
         self.me = await asyncio.to_thread(a.me)
+        if await asyncio.to_thread(a.ensure_key):  # a drifted published key makes every DM to us unreadable
+            from .daemon import log
+            log(self.name, op="bus_key_republished")
         dms = await asyncio.to_thread(a.dms)
         first_run = not self.seen
         for dm in dms:

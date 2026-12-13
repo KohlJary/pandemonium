@@ -26,6 +26,10 @@ class FakeAgent:
     def me(self):
         return ME
 
+    def ensure_key(self):
+        self.ensured = getattr(self, "ensured", 0) + 1
+        return False
+
     def dms(self):
         return self._dms
 
@@ -113,6 +117,7 @@ def test_kohls_dm_wakes_the_daemon_and_the_reply_goes_back_encrypted(env):
         sup, link, ws = await setup(env, a)
         try:
             assert ws.sent == [{"type": "channel:subscribe", "payload": {"channelId": "d1"}}]
+            assert a.ensured == 1  # the published key is checked on every connect
             await link.handle(ws, event(msg("d1", KOHL, "status?", "2026-12-13T02:00:00Z")))
             assert await settle(sup, lambda: a.sent)
             dm_id, text, partner = a.sent[0]
