@@ -60,8 +60,25 @@ class Worker:
                     on_event=lambda kind, info: self.emit(ev=kind, id=self.current, **{
                         "from": info.get("from"), "left": info.get("left")}))
 
+    def renewal_seed(self, cfg) -> str | None:
+        """The first words of a session that replaces one whose persona changed: the old page table."""
+        old = self.spec.get("previous_sid")
+        if not old:
+            return None
+        from daedalus_hookkit import pages as pg
+        from .pane import transcript_path
+        path = transcript_path(self.spec["cwd"], old)
+        table = ""
+        if path.is_file():
+            ix = pg.update(old, path, cfg)
+            table = pg.pages(old, ix, cfg, before_seg=ix["seg"] + 1)
+        return ("[Pandemonium: your instructions changed, so this is a new session. The previous one was "
+                f"{old[:8]}; its page table follows, and any page can be recalled by handle. Loud runs stay "
+                "pointers: load one only if the user raises it.]\n\n" + (table or "(no pages)"))
+
     async def run(self, reader) -> None:
         pane = self.make_pane()
+        pane.seed = self.renewal_seed(pane.cfg)
         asks: asyncio.Queue = asyncio.Queue()
 
         async def serve():
@@ -71,7 +88,8 @@ class Worker:
                 self.emit(ev="started", id=self.current)
                 try:
                     reply = await pane.send(str(req.get("text") or ""))
-                    self.emit(ev="done", id=self.current, reply=reply, sid=pane.sid)
+                    self.emit(ev="done", id=self.current, reply=reply, sid=pane.sid,
+                              persona_hash=self.spec.get("persona_hash"))
                 except Exception as e:  # one failed ask must not take the instance down
                     self.emit(ev="error", id=self.current, error=f"{type(e).__name__}: {e}")
                 self.current = None

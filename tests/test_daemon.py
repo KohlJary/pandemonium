@@ -173,3 +173,20 @@ def test_the_log_keeps_no_message_text(env):
     run(go())
     text = (wire.state_dir() / "pandemoniumd.log.jsonl").read_text()
     assert "a-secret-sentence" not in text and '"op": "ask"' in text
+
+
+def test_a_changed_persona_starts_a_new_session_instead_of_resuming(env, tmp_path):
+    inst = tmp_path / "cfg" / "instances"
+    (inst / "imp.json").write_text(json.dumps({"cwd": str(tmp_path), "persona": "p.md"}))
+    (inst / "p.md").write_text("you are imp")
+    spec = registry.load("imp")
+    registry.save_state("imp", sid="old-session", persona_hash=spec["persona_hash"])
+    assert registry.load("imp")["sid"] == "old-session"
+    (inst / "p.md").write_text("you are imp, and nobody is watching your screen")
+    spec = registry.load("imp")
+    assert "sid" not in spec and spec["previous_sid"] == "old-session"
+
+
+def test_state_from_before_the_hash_resumes(env):
+    registry.save_state("imp", sid="legacy")
+    assert registry.load("imp")["sid"] == "legacy"

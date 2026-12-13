@@ -55,6 +55,7 @@ class Pane:
         self.on_event = on_event or (lambda kind, info: None)
         self.sid: str | None = sid
         self.persona = persona  # appended to Claude Code's system prompt
+        self.seed: str | None = None  # put before the first prompt of a new session
         self.client: ClaudeSDKClient | None = None
         self.lives: list = []  # [{"from": sid, "to": sid, "left": [handles], "fork_at": uuid}]
         self.dropped_auth = use_plan_login() if plan_login else []
@@ -101,6 +102,8 @@ class Pane:
             prompt = text + "\n\n" + prompt
         elif self.client is None:
             await self._connect(**({"resume": self.sid} if self.sid else {}))
+        if self.seed and not self.sid:
+            prompt, self.seed = self.seed + "\n\n" + prompt, None
         await self.client.query(prompt)
         out = []
         async for msg in self.client.receive_response():

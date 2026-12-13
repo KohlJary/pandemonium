@@ -107,7 +107,8 @@ class Instance:
                 self.busy = None
                 if ev.get("sid"):
                     self.sid = ev["sid"]
-                    registry.save_state(self.name, sid=self.sid)
+                    registry.save_state(self.name, sid=self.sid,
+                                        **({"persona_hash": ev["persona_hash"]} if ev.get("persona_hash") else {}))
             elif kind == "perm":
                 self.sup.perm_opened(self.name, ev)
             log(self.name, op=kind, id=ev.get("id"), tool=ev.get("tool"),
@@ -323,6 +324,10 @@ class Supervisor:
                            {"name": n, "running": False, "busy": None, "queued": 0,
                             "sid": registry.state(n).get("sid"), "restarts": 0})
             for i in out:
+                try:
+                    i["tier"] = registry.load(i["name"]).get("tier")
+                except (OSError, ValueError):
+                    i["tier"] = None
                 i["held"] = sum(1 for h in self.held if h["name"] == i["name"])
                 link = self.links.get(i["name"])
                 acct = link.pol["member"] if link else None

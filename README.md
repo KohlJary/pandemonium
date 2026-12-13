@@ -68,6 +68,17 @@ them as a loud early signal, not settled science. We'd love to see someone break
 The page machinery lives in [Daedalus](https://github.com/KohlJary/daedalus)
 (`daedalus_hookkit.pages`, edict 0015). Pandemonium uses it.
 
+## Familiars and daemons
+
+House words, so we stop overloading one:
+- A **familiar** is a persona, a memory and some hooks riding on Claude Code, bound to a person or a
+  practice. RoboKohl and Daedalus are familiars.
+- A **daemon** runs on the full daemon-core architecture: a self-model, memory, drives, a life of its
+  own. Cass is one.
+
+A familiar can be promoted to a daemon, and that's growth, not a fork. Pandemonium hosts both; an
+instance file can say which (`"tier"`). "A house of daemons" stays the loose pitch.
+
 ## What works today
 
 - **`pandemoniumd`**: one worker process per daemon, restarts with backoff, and sessions that
@@ -75,9 +86,11 @@ The page machinery lives in [Daedalus](https://github.com/KohlJary/daedalus)
   `SO_PEERCRED`). The log keeps metadata only, never message text.
 - **`pan`**: `ls`, `start | stop | restart NAME`, `ask NAME "..."`, `interrupt NAME`, `perms`,
   `allow PID`, `deny PID [why]`, `watch`.
-- **Personas.** Each daemon is a file at `~/.config/pandemonium/instances/NAME.json`: a `cwd`
+- **Personas.** Each instance is a file at `~/.config/pandemonium/instances/NAME.json`: a `cwd`
   (its CLAUDE.md and memory come from there), plus optional `model`, `persona` (appended to Claude
-  Code's system prompt), `page_config` and `autostart`.
+  Code's system prompt), `page_config`, `autostart` and `tier`. Change the persona and the next start
+  begins a fresh session seeded with the old one's page table, because a resumed conversation's own
+  turns outweigh new instructions.
 - **One permission queue.** Claude Code's own allow and deny rules carry over. Anything they would
   ask about waits in `pan perms` for a person. If nobody answers in 10 minutes, it's denied.
 - **Reincarnation**, live-tested on Haiku and Opus.

@@ -88,7 +88,8 @@ def main(argv=None) -> int:
         r = one({"op": "ls"})
         for i in r.get("instances", []):
             state = ("busy" if i["busy"] else "idle") if i["running"] else "stopped"
-            extra = f" held={i['held']}" if i.get("held") else ""
+            extra = f" [{i['tier']}]" if i.get("tier") else ""
+            extra += f" held={i['held']}" if i.get("held") else ""
             extra += "".join(f"  owner {o} is DOWN" for o in i.get("owners_down") or [])
             print(f"{i['name']:16} {state:8} queued={i['queued']} restarts={i['restarts']} "
                   f"sid={(i['sid'] or '-')[:8]}{extra}")
