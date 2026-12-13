@@ -113,8 +113,7 @@ PRESETS = {  # name -> one line, in order of reach (Kohl: safe by default, and n
 
 
 def preset(name: str) -> dict:
-    from importlib import resources
-    return json.loads(resources.files("pandemonium").joinpath("presets", f"{name}.json").read_text())
+    return json.loads((Path(__file__).parent / "presets" / f"{name}.json").read_text())  # not importlib.resources: under the service it resolved to the repo root
 
 
 def load(name: str) -> dict:

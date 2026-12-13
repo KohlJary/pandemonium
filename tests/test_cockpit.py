@@ -148,3 +148,26 @@ def test_the_tree_keeps_expand_state_and_cursor_across_rebuilds(env, monkeypatch
             assert again[0].is_expanded and tree.cursor_node.data["handle"] == "abcdef12:0-1"
             app.exit()
     asyncio.run(go())
+
+
+def test_switching_instances_never_hides_the_right_column(env, monkeypatch):  # noqa: F811
+    from test_mapview import M
+    from pandemonium import cockpit as ck
+    monkeypatch.setattr(ck, "request", lambda req: {"ok": True, **M} if req.get("op") == "map" else {"ok": False})
+
+    async def go():
+        app = ck.make_app()
+        async with app.run_test(size=(192, 50)) as pilot:
+            right = app.query_one("#right")
+            for name in ("imp", "daedalus", "robokohl"):
+                app.select(name)
+                await pilot.pause()
+                assert not right.has_class("hidden"), name
+            app.query_one("#maptree").focus()
+            await pilot.press("m")
+            assert right.has_class("hidden")
+            app.select("imp")
+            await pilot.pause()
+            assert right.has_class("hidden")                          # and a switch doesn't bring it back either
+            app.exit()
+    asyncio.run(go())

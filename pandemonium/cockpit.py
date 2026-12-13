@@ -279,7 +279,8 @@ def make_app(here: str | None = None):
             ask = self.query_one("#ask", AskBox)
             ask.placeholder = f"ask {name} (Enter sends)"
             ask.border_title = f"ask {name}"
-            self.action_map()
+            if not self.query_one("#right").has_class("hidden"):  # never toggle: only m does that
+                self.refresh_map(force=True)
 
         def load_history(self, name: str) -> None:
             """The session's last few exchanges, so a pane isn't empty when the instance has a past."""
