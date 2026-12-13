@@ -61,7 +61,7 @@ class Worker:
         from . import policy
         tool, tool_input = hook_input.get("tool_name", ""), hook_input.get("tool_input") or {}
         decision, why = policy.decide(tool, tool_input, policy.load(self.name), self.spec["cwd"], self.attached,
-                                      hook_input.get("cwd"))
+                                      hook_input.get("cwd"), policy.others_private(self.name))
         if decision is None:
             return {}
         if decision != "allow":

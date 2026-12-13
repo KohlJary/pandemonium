@@ -203,3 +203,21 @@ def test_push_to_opens_plain_pushes_to_the_named_repos_only(tmp_path):
         assert dec(risky, mine)[0] in ("ask", None), risky
     assert policy.decide("Bash", {"command": "git push"}, {"allow": [{"tool": "Bash"}]}, CWD,
                          shell_cwd=str(mine)) == ("ask", "outward: a push")  # no push_to, no grant
+
+
+def test_another_instances_declared_data_waits_for_a_person_whatever_the_policy(tmp_path, monkeypatch):
+    import json as _json
+    monkeypatch.setenv("PANDEMONIUM_CONFIG", str(tmp_path / "cfg"))
+    inst = tmp_path / "cfg" / "instances"
+    inst.mkdir(parents=True)
+    store = tmp_path / "eris-data"
+    store.mkdir()
+    (inst / "eris.json").write_text(_json.dumps({"cwd": str(tmp_path), "private": [str(store)]}))
+    (inst / "imp.json").write_text(_json.dumps({"cwd": str(tmp_path)}))
+    others = policy.others_private("imp")
+    allow_all = {"allow": [{"tool": "*"}]}
+    assert policy.decide("Read", {"file_path": str(store / "self.md")}, allow_all, CWD, others=others) \
+        == ("ask", "eris's data")
+    assert policy.decide("Bash", {"command": f"cat {store}/self.md"}, allow_all, CWD, others=others)[0] == "ask"
+    assert policy.others_private("eris") == []  # its own data is its own
+    assert policy.decide("Read", {"file_path": str(tmp_path / "x.md")}, allow_all, CWD, others=others)[0] == "allow"

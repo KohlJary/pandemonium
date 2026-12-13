@@ -6,7 +6,9 @@
                                  instances dir, or absolute)
    "page_config": {...},         optional: loud_cues etc. for this instance; never printed
    "autostart": true,            optional: pandemoniumd starts it at boot
-   "tier": "familiar"}           optional: "familiar" (a persona, memory and hooks riding on Claude Code, bound
+   "tier": "familiar",
+   "private": ["~/eris/data"]}   optional: this instance's own data. Any *other* instance reaching it waits for a
+                                 person, whatever that one's policy allows.           optional: "familiar" (a persona, memory and hooks riding on Claude Code, bound
                                  to a person or a practice) or "daemon" (full daemon-core). Staying a familiar is
                                  by design. Shown in `pan ls`; nothing else reads it yet.
 

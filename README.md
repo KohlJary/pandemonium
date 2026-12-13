@@ -159,7 +159,8 @@ Want to ship it as a product for other people? Use API keys. A plan login is for
 There are two ways to run this, and we mean both of them.
 
 **Default: brakes on.** No policy file, and a daemon can read and search its own folder. Every other
-read, write and command waits in your queue. Ten minutes with no answer means no. That's the setting
+read waits in your queue, and so does every write and command, unless Claude Code's own allow rules
+in its folder already let it through. Ten minutes with no answer means no. That's the setting
 for a machine you care about, a daemon you just met, or a Tuesday.
 
 **No brakes:** `~/.config/pandemonium/policies/NAME.json` set to
@@ -185,8 +186,9 @@ can't tell you why your rig keeps hard-locking. It's how the system understands 
    everything; it didn't take it. That difference is what makes giving it everything survivable.
 2. **Walls.** An eval set it could read stops measuring it, so those paths are refused outright.
    Your policy can add walls of its own.
-3. **Other daemons' data.** Another daemon's store, and anything from its private rooms, waits for a
-   person. One daemon's no-brakes is not another daemon's consent.
+3. **Other daemons' data.** Cass's store and the family room are built in. Any instance can name its
+   own data with `"private": [paths]` in its instance file. When any *other* daemon reaches for those
+   paths, it waits for a person. One daemon's no-brakes is not another daemon's consent.
 4. **Your name going out.** Posts, DMs, mail, uploads, publishes and money wait for you, and so do
    pushes, unless your policy says `"push_to": ["you/*"]`. That allows a plain push to your own
    repos, checked against the repo's real remote. Force, mirror, delete and chained pushes still ask.

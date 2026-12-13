@@ -194,8 +194,26 @@ def attachable(d: str | None) -> bool:
     return os.path.isdir(d) and d != "/" and not (home == d or home.startswith(d.rstrip("/") + "/"))
 
 
+def others_private(me: str) -> list:
+    """[(name, [paths])]: what every other instance declares as its own ("private" in its instance file).
+    One daemon's no-brakes isn't another daemon's consent."""
+    from . import registry
+    out = []
+    for n in registry.names():
+        if n == me:
+            continue
+        try:
+            spec = json.loads((registry.instances_dir() / f"{n}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        ps = [p for p in (spec.get("private") or []) if isinstance(p, str) and p.strip()]
+        if ps:
+            out.append((n, ps))
+    return out
+
+
 def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | None = None,
-           shell_cwd: str | None = None) -> tuple[str | None, str]:
+           shell_cwd: str | None = None, others: list | None = None) -> tuple[str | None, str]:
     """`attached`: the folder a person launched pan in, granted for this session (reads and edits under it),
     after the walls, self-reach and the gates, which it never loosens."""
     tool_input = tool_input if isinstance(tool_input, dict) else {}
@@ -226,6 +244,11 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | 
     for pat, why in DATA_GATES:
         if pat.search(text):
             return "ask", why
+    for name, roots in others or []:
+        full = [_real(r, cwd) for r in roots]
+        if any(_under(p, full, cwd) for p in paths) or any(
+                r in text or r.replace(str(Path.home()), "~") in text for r in full):
+            return "ask", f"{name}'s data"
     for pat, why in (GATES if COMMANDS.match(tool) else []):
         if pat.search(acts):
             if why == "outward: a push" and policy.get("push_to"):
