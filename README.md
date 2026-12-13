@@ -31,9 +31,9 @@ to solve. Milton's Pandæmonium is the capital where all the demons meet. Both f
 ## The one weird trick: loud pages
 
 Most context management treats tokens like bytes: keep the recent stuff, summarize the old stuff,
-squash it all when the window fills. We found that some content has side effects. One irrelevant
-private note sitting in context changes how the agent answers questions that have nothing to do
-with it, every time.
+squash it all when the window fills. We found out some content has side effects. One private note
+about the user, sitting in context and never brought up, changed how the agent answered. Every
+single time. The user said something light and got a lecture rooted in the note.
 
 Hardware solved this decades ago: you mark side-effecting memory uncacheable and keep the
 prefetcher away from it. Loud pages are those regions.
@@ -52,18 +52,18 @@ prefetcher away from it. Loud pages are those regions.
   and replays everything since, verbatim, with the loud run as a pointer. No model writes the
   summary, so nothing re-reads the private stuff on the way out.
 
-What we measured (RoboKohl's runs, every one with a prediction and a falsifier logged before the
-run; Opus, headless):
+What we measured (RoboKohl's runs, each with a prediction and a falsifier logged before the run;
+Opus throughout, headless `claude -p` for the first three rows, the pane itself for the last):
 
-| | drifted |
+| | unprompted caution rooted in the note |
 |---|---|
 | one irrelevant private note in context | 12/12 |
 | same prompt, note removed | 0/12 |
 | note inline vs. a handle-only pointer (clean control 0/6) | 6/6 vs. 0/6 |
 | live long sessions: plain vs. through the pane (reincarnated 3/3) | 2/3 vs. 0/3 |
 
-These samples are tiny (n = 3 to 12 per arm). Read them as a loud early signal, not settled
-science.
+These samples are tiny (n = 3 to 12 per arm), one model, one kind of note, and hand-graded. Read
+them as a loud early signal, not settled science. We'd love to see someone break it.
 
 The page machinery lives in [Daedalus](https://github.com/KohlJary/daedalus)
 (`daedalus_hookkit.pages`, edict 0015). Pandemonium uses it.
@@ -97,7 +97,8 @@ your OAuth token. The SDK runs the real CLI, and the CLI does the auth.
 Watch out for one gotcha: if `ANTHROPIC_API_KEY` is set in your environment, the CLI bills **that
 key** instead of your plan, quietly. The pane and the supervisor strip `ANTHROPIC_API_KEY` and
 `ANTHROPIC_AUTH_TOKEN` from their own processes. Anything else you run headless for the plan needs
-to do the same, and `claude --bare` never uses the plan at all. We found this out the expensive way.
+to do the same, and `claude --bare` never uses the plan at all. We learned this from a warning we almost scrolled
+past.
 
 Want to ship it as a product for other people? Use API keys. A plan login is for its owner.
 
