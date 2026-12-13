@@ -106,7 +106,7 @@ def page_map(inst) -> dict:
                "tokens": (end - start) if isinstance(start, int) and isinstance(end, int) and end >= start
                else None, "loud": bool(loud)}
         if not loud:
-            row["title"] = _first_text(ix, r["turns"][0], 70)
+            row["title"] = _first_text(ix, r["turns"][0], 200)
             row["items"] = [{"i": t["i"], "ts": t.get("ts"), "text": _first_text(ix, t, 300)}
                             for t in r["turns"]]
         runs.append(row)

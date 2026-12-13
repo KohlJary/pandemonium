@@ -51,8 +51,10 @@ Esc leaves the ask box (Esc again returns). Then:
   i       interrupt what the instance is doing
   r       reincarnate: the next ask starts a fresh session seeded with the map
   s       start or stop the instance
-  m       refresh the map          f  filter the map: all → in the window → loud
-  in the map: Enter details · space expand · R recall a run · L mark it loud · X reincarnate before it
+  m       hide or show the right column (queue and map) for a full-width stream
+  f       filter the map: all → in the window → loud
+  in the map: the detail follows the cursor · Enter expands · R recall a run · L mark it loud
+              X reincarnate before it
   y / Y   copy the last reply / its last code block to the clipboard
   ?       this help        q  quit (the daemons carry on)
 
@@ -78,23 +80,11 @@ def make_app(here: str | None = None):
     from textual import work
     from textual.app import App, ComposeResult
     from textual.binding import Binding
-    from textual.containers import Horizontal, Vertical
+    from textual.containers import Horizontal, Vertical, VerticalScroll
     from textual.screen import ModalScreen
     from textual.message import Message
     from textual.widgets import Footer, ListItem, ListView, Label, Log, Static, TextArea, Tree
     from . import mapview as mv
-
-    class Detail(ModalScreen):
-        CSS = "Detail { align: center middle; } #detail { width: 90; max-height: 80%; border: round $accent; " \
-              "padding: 1 2; overflow-y: auto; }"
-        BINDINGS = [Binding("escape,enter,q", "app.pop_screen", "close")]
-
-        def __init__(self, body):
-            super().__init__()
-            self.body = body
-
-        def compose(self) -> ComposeResult:
-            yield Static(self.body, id="detail")
 
     class Confirm(ModalScreen):
         CSS = "Confirm { align: center middle; } #confirm { width: 70; border: round $warning; padding: 1 2; }"
@@ -145,15 +135,18 @@ def make_app(here: str | None = None):
 
     class Cockpit(App):
         CSS = """
-        #left { width: 26; border: round $accent; }
-        #center { border: round $accent; }
+        #left { width: 30; border: round $accent; }
+        #center { width: 1fr; min-width: 60; border: round $accent; }
         #mid { height: 1fr; }
-        #right { width: 44; }
-        #perms { height: 1fr; border: round $warning; }
-        #mapbox { height: 2fr; border: round $accent; }
+        #right { width: 40; }
+        #right.wide { width: 45%; }
+        #right.hidden { display: none; }
+        #perms { height: auto; min-height: 3; max-height: 35%; border: round $warning; }
+        #mapbox { height: 1fr; border: round $accent; }
         #maphead { height: 1; }
-        #maptree { height: 1fr; }
-        #mapdetail { height: 9; border-top: solid $accent; overflow-y: auto; }
+        #mapsplit { height: 1fr; }
+        #maptree { width: 1fr; height: 1fr; }
+        #mapdetailbox { width: 1fr; height: 1fr; border-left: solid $accent; padding: 0 1; }
         #hint { height: 1; color: $text-muted; }
         #ask { height: auto; min-height: 3; max-height: 12; border: round $accent; }
         #ask:focus { border: round $success; }
@@ -201,8 +194,10 @@ def make_app(here: str | None = None):
                     yield ListView(id="perms")
                     with Vertical(id="mapbox"):
                         yield Static("", id="maphead")
-                        yield Tree("context", id="maptree")
-                        yield Static("", id="mapdetail")
+                        with Horizontal(id="mapsplit"):  # tree | detail, the detail following the cursor
+                            yield Tree("context", id="maptree")
+                            with VerticalScroll(id="mapdetailbox"):
+                                yield Static("", id="mapdetail")
             yield Static("↑↓ pick a familiar · type + Enter to ask (Ctrl+J: new line) · Esc, then a/d to answer "
                          "the queue · ? help", id="hint")
             yield Footer()
@@ -212,8 +207,9 @@ def make_app(here: str | None = None):
             self.query_one("#perms").border_title = "waiting on you"
             self.query_one("#mapbox").border_title = "context map"
             tree = self.query_one("#maptree", Tree)
-            tree.show_root, tree.auto_expand = False, False
+            tree.show_root, tree.auto_expand = False, True  # Enter or a click opens and closes a run
             self.query_one("#ask").border_title = "ask"
+            self.fit()
             self.refresh_instances()
             self.refresh_perms()
             self.watch_events()
@@ -256,7 +252,13 @@ def make_app(here: str | None = None):
                 item = ListItem(Label(f"{p.get('name')} {why}{p.get('tool')} {shown[:80]}"))
                 item.pid = p["pid"]
                 lv.append(item)
+            if not self.perms:
+                empty = ListItem(Label("nothing waiting on you"))
+                empty.disabled = True
+                lv.append(empty)
             lv.border_title = f"waiting on you ({len(self.perms)})"
+            if self.perms and self.query_one("#right").has_class("hidden"):
+                self.notify(f"{len(self.perms)} waiting on you (m shows the queue)", severity="warning")
 
         def select(self, name: str) -> None:
             self.selected = name
@@ -368,6 +370,7 @@ def make_app(here: str | None = None):
                     mid.write_line(line)
 
         def on_resize(self, event) -> None:
+            self.fit()
             if self.selected:
                 self.select(self.selected)
 
@@ -487,7 +490,17 @@ def make_app(here: str | None = None):
             self.refresh_instances()
 
         def action_map(self) -> None:
-            self.refresh_map(force=True)
+            """m: hide the right column for a full-width stream, or bring it back (and refresh the map)."""
+            right = self.query_one("#right")
+            right.set_class(not right.has_class("hidden"), "hidden")
+            if not right.has_class("hidden"):
+                self.refresh_map(force=True)
+
+        def fit(self) -> None:
+            """At 160 columns or more the right column takes ~45%, keeping the stream at least 90 wide."""
+            wide = self.size.width >= 160
+            self.query_one("#right").set_class(wide, "wide")
+            self.query_one("#center").styles.min_width = 90 if wide else 60
 
         # ---- the context map ----
         def refresh_map(self, force: bool = False) -> None:
@@ -549,9 +562,6 @@ def make_app(here: str | None = None):
             if isinstance(event.node.data, dict) and event.node.data.get("handle"):
                 self.expanded.setdefault(self.selected, set()).discard(event.node.data["handle"])
 
-        def on_tree_node_selected(self, event) -> None:
-            data = event.node.data if isinstance(event.node.data, dict) else None
-            self.push_screen(Detail(mv.detail((data or {}).get("kind", "root"), data, self.map_data)))
 
         def _run(self) -> dict | None:
             node = self.query_one("#maptree", Tree).cursor_node

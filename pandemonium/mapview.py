@@ -79,7 +79,7 @@ def run_label(r: dict) -> Text:
     if r.get("loud"):
         return Text.assemble(f"{badge} ", (BADGES["loud"], "bold"), " ", (meta, "dim"))
     title = (r.get("title") or "(untitled)").replace("\n", " ")
-    return Text.assemble(f"{badge} ", (title[:48], "bold"), "  ", (meta, "dim"))
+    return Text.assemble(f"{badge} ", (title, "bold"), "  ", (meta, "dim"))  # the tree cuts at its edge
 
 
 def turn_label(t: dict) -> Text:
@@ -117,8 +117,8 @@ def detail(kind: str, data: dict | None, m: dict) -> Text:
     runs = m.get("runs") or []
     if not runs:
         return Text("No session yet. Ask the instance something and its pages appear here.\n"
-                    "Keys: Enter detail · space expand · f filter · R recall · L mark loud · X reincarnate before")
+                    "Keys: Enter expand · f filter · R recall · L mark loud · X reincarnate before")
     out = sum(1 for r in runs if not r.get("in_window"))
     return Text(f"{len(runs)} runs, {out} paged out, {m.get('loud') or 0} loud. "
                 f"{tokens(m.get('ctx'))} of {tokens(m.get('window'))} in use.\n"
-                "Enter detail · space expand · f filter · R recall · L mark loud · X reincarnate before")
+                "Enter expand · f filter · R recall · L mark loud · X reincarnate before")
