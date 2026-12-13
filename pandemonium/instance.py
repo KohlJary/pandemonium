@@ -60,7 +60,8 @@ class Worker:
         call, so a person's edit applies at once."""
         from . import policy
         tool, tool_input = hook_input.get("tool_name", ""), hook_input.get("tool_input") or {}
-        decision, why = policy.decide(tool, tool_input, policy.load(self.name), self.spec["cwd"], self.attached)
+        decision, why = policy.decide(tool, tool_input, policy.load(self.name), self.spec["cwd"], self.attached,
+                                      hook_input.get("cwd"))
         if decision is None:
             return {}
         if decision != "allow":

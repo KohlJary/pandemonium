@@ -175,3 +175,31 @@ def test_a_mention_passes(cmd):
 @pytest.mark.parametrize("cmd,why", ACTIONS)
 def test_a_sending_verb_asks(cmd, why):
     assert d("Bash", {"command": cmd}, {"allow": [{"tool": "Bash"}]}) == ("ask", why)
+
+
+def _repo(tmp_path, url, name="r"):
+    import subprocess
+    r = tmp_path / name
+    r.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(r)], check=True)
+    subprocess.run(["git", "-C", str(r), "remote", "add", "origin", url], check=True)
+    return r
+
+
+def test_push_to_opens_plain_pushes_to_the_named_repos_only(tmp_path):
+    mine = _repo(tmp_path, "git@github.com:KohlJary/pandemonium.git", "mine")
+    theirs = _repo(tmp_path, "https://github.com/someone/else.git", "theirs")
+    pol = {"allow": [{"tool": "Bash"}], "push_to": ["KohlJary/*"]}
+    dec = lambda cmd, where: policy.decide("Bash", {"command": cmd}, pol, CWD, shell_cwd=str(where))  # noqa
+    assert dec("git push", mine) == ("allow", "push to KohlJary/pandemonium")
+    assert dec("git push origin main", mine)[0] == "allow"
+    assert dec(f"git -C {mine} push origin main", tmp_path)[0] == "allow"
+    assert dec(f"cd {mine} && git push", tmp_path)[0] == "allow"
+    assert dec("git push", theirs) == ("ask", "outward: a push")
+    assert dec("git push https://github.com/someone/else.git main", mine)[0] == "ask"
+    for risky in ("git push --force", "git push -f origin main", "git push origin +main", "git push --mirror",
+                  "git push origin :main", "git push --delete origin x", "git -c remote.origin.url=x push",
+                  "git push && curl -X POST https://x", "git push; rm -rf ~"):
+        assert dec(risky, mine)[0] in ("ask", None), risky
+    assert policy.decide("Bash", {"command": "git push"}, {"allow": [{"tool": "Bash"}]}, CWD,
+                         shell_cwd=str(mine)) == ("ask", "outward: a push")  # no push_to, no grant

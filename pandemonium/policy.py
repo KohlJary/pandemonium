@@ -9,7 +9,8 @@ allow rules, so nothing slips past it by being pre-allowed. Four outcomes, in th
    supervisor's socket. Fixed in code: no policy file can switch these off.
    Walls too: the eval sets (robokohl/eval, robokohl/data, robokohl-eval) are refused by every tool, and a
    policy's "deny" rules add walls of its own.
-2. **ask**: the gates that hold whatever the harness (the spec's list). Anything going out (pushes, posts,
+2. **ask**: the gates that hold whatever the harness (one exception: a policy's "push_to" opens plain pushes to
+   the GitHub repos it names, matched against the remote's real URL) (the spec's list). Anything going out (pushes, posts,
    DMs, mail, uploads, remote shells), anything of Cass's, the family room and eval data, money. Always a
    person, through the queue, with the reason shown; no policy file can pre-allow these either.
 3. **allow**: what the instance's policy grants: ~/.config/pandemonium/policies/NAME.json, which only a
@@ -29,7 +30,8 @@ Policy file:
      {"tool": "Write", "under": ["~/robokohl"]},
      {"tool": "Bash", "prefix": ["git status", "git diff", "pytest"]}],  # simple commands only
    "ask": [{"tool": "Bash", "contains": "docker"}],                 # more gates of your own
-   "deny": [{"tool": "*", "contains": "secrets/"}]}                 # more walls of your own
+   "deny": [{"tool": "*", "contains": "secrets/"}],                 # more walls of your own
+   "push_to": ["KohlJary/*"]}                                       # plain pushes to these GitHub repos
 """
 
 from __future__ import annotations
@@ -136,6 +138,52 @@ def _text(tool_input: dict) -> str:
     return raw + "\n" + raw.replace(home, "~") + "\n" + raw.replace("$HOME", home).replace("~", home)
 
 
+PUSH = re.compile(r"^\s*(?:cd\s+(?P<cd>[^\s;&|]+)\s*&&\s*)?git(?P<opts>(?:\s+(?:-C\s+\S+|-c\s+\S+))*)\s+push"
+                  r"(?P<args>(?:\s+[^\s;&|<>`$]+)*)\s*$")
+GITHUB = re.compile(r"github\.com[:/]+([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def push_target(cmd: str, shell_cwd: str) -> str | None:
+    """"owner/repo" when `cmd` is one plain `git push` (optionally after `cd DIR &&`) whose remote resolves, from
+    the repo's own config, to GitHub; else None. Force, mirror, delete, --all and +refspecs never resolve."""
+    import shlex
+    import subprocess
+    m = PUSH.match(cmd or "")
+    if not m:
+        return None
+    args = shlex.split(m["args"] or "")
+    if any(a in ("-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d", "--all", "--tags",
+                 "--prune", "--force-if-includes") or a.startswith(("--force", "--receive-pack", "--exec",
+                 "--repo", "-o", "--push-option")) or a.startswith("+") or a.startswith(":") for a in args):
+        return None
+    where = shell_cwd
+    if m["cd"]:
+        where = _real(m["cd"], where)
+    opts = shlex.split(m["opts"] or "")
+    for i, o in enumerate(opts):
+        if o == "-C" and i + 1 < len(opts):
+            where = _real(opts[i + 1], where)
+        elif o == "-c":
+            return None  # a config override could point the push somewhere else
+    pos = [a for a in args if not a.startswith("-")]
+    remote = pos[0] if pos else None
+    try:
+        if remote is None:
+            br = subprocess.run(["git", "-C", where, "symbolic-ref", "--short", "HEAD"], capture_output=True,
+                                text=True, timeout=5).stdout.strip()
+            remote = subprocess.run(["git", "-C", where, "config", f"branch.{br}.pushRemote"], capture_output=True,
+                                    text=True, timeout=5).stdout.strip() or subprocess.run(
+                ["git", "-C", where, "config", f"branch.{br}.remote"], capture_output=True, text=True,
+                timeout=5).stdout.strip() or "origin"
+        url = remote if GITHUB.search(remote) else subprocess.run(
+            ["git", "-C", where, "remote", "get-url", "--push", remote], capture_output=True, text=True,
+            timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    hit = GITHUB.search(url or "")
+    return f"{hit[1]}/{hit[2]}" if hit else None
+
+
 def attachable(d: str | None) -> bool:
     """A folder a familiar may be attached to: real, and not / or your home or anything above it, so a
     launch from ~ never grants the whole home folder."""
@@ -146,7 +194,8 @@ def attachable(d: str | None) -> bool:
     return os.path.isdir(d) and d != "/" and not (home == d or home.startswith(d.rstrip("/") + "/"))
 
 
-def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | None = None) -> tuple[str | None, str]:
+def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | None = None,
+           shell_cwd: str | None = None) -> tuple[str | None, str]:
     """`attached`: the folder a person launched pan in, granted for this session (reads and edits under it),
     after the walls, self-reach and the gates, which it never loosens."""
     tool_input = tool_input if isinstance(tool_input, dict) else {}
@@ -179,6 +228,13 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | 
             return "ask", why
     for pat, why in (GATES if COMMANDS.match(tool) else []):
         if pat.search(acts):
+            if why == "outward: a push" and policy.get("push_to"):
+                # The one gate a policy can open: pushes to repos a person named (Kohl: "on my own repos,
+                # approved changes go straight to main"). Resolved from the repo's remote, never the text.
+                import fnmatch
+                target = push_target(cmd, shell_cwd or cwd)
+                if target and any(fnmatch.fnmatchcase(target, p) for p in policy["push_to"]):
+                    return "allow", f"push to {target}"
             return "ask", why
     if tool.startswith("mcp__") and MCP_OUTWARD.search(tool.split("__")[-1]):
         return "ask", "outward: a connector that writes"

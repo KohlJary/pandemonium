@@ -115,7 +115,9 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
      control requests from any process an instance started. Nothing expands its own reach.
   2. **A person, always**: pushes, posts, DMs, mail, uploads, remote shells, anything of Cass's, the
      family room, and money. These wait in the queue with the reason shown, and no
-     policy can pre-allow them.
+     policy can pre-allow them, with one exception. A policy's `"push_to": ["KohlJary/*"]` opens
+     plain pushes to the GitHub repos it names. The check reads the repo's real remote URL, never
+     the command text. Force, mirror, delete and config-override pushes still ask.
   3. **Allowed**: what `~/.config/pandemonium/policies/NAME.json` grants. A person writes that file,
      and rule 1 keeps the daemon out of it. With no file, the daemon can read and search its own
      folder. Any other read asks a person, even though Claude Code alone would allow it.
