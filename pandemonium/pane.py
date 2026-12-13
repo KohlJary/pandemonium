@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
+                              SystemMessage,
                               PermissionResultDeny, ResultMessage, TextBlock, ToolUseBlock,
                               project_key_for_directory)
 from daedalus_hookkit import pages as pg
@@ -63,6 +64,7 @@ class Pane:
         self.hooks: dict | None = None  # SDK hooks, e.g. the permission layer's PreToolUse
         self.add_dirs: list = []  # a folder a person attached by launching pan there
         self.fork: tuple | None = None  # (old sid, fork_at uuid, seed): the next send starts there
+        self.init: dict = {}  # the session's init frame (tools, MCP servers and their status, plugins)
 
     def _options(self, **kw) -> ClaudeAgentOptions:
         if self.persona:
@@ -120,6 +122,8 @@ class Pane:
         await self.client.query(prompt)
         out = []
         async for msg in self.client.receive_response():
+            if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                self.init = dict(msg.data or {})
             if isinstance(msg, AssistantMessage):
                 for b in msg.content:
                     if isinstance(b, TextBlock):
@@ -132,6 +136,25 @@ class Pane:
                     self.lives[-1]["to"] = msg.session_id
                 self.sid = msg.session_id
         return "\n".join(out)
+
+    async def context(self) -> dict:
+        """What the base of the context is made of, as names, paths and token counts (the /context data), plus
+        the init frame's MCP status. Metadata only: no prompt or file text."""
+        out: dict = {"init": {k: self.init.get(k) for k in ("mcp_servers", "plugins", "plugin_errors", "model")
+                              if k in self.init}}
+        if self.init.get("tools") is not None:
+            out["init"]["tool_count"] = len(self.init["tools"])
+        if self.client is None:
+            return out
+        try:
+            usage = dict(await self.client.get_context_usage())
+        except Exception as e:  # an older CLI, or not connected: the cockpit says "not reported"
+            out["usage_error"] = f"{type(e).__name__}"
+            return out
+        for k in ("gridRows", "messageBreakdown"):
+            usage.pop(k, None)
+        out["usage"] = usage
+        return out
 
     async def renew(self, seed: str | None) -> None:
         """Start the next message in a fresh session, seeded (reincarnate, or a new attached folder). The

@@ -91,6 +91,39 @@ def base_label(m: dict) -> Text:
     return Text.assemble(("base: persona, CLAUDE.md, tools", "dim italic"), "  ", (tokens(m.get("base")), "dim"))
 
 
+def groups(m: dict) -> list:
+    """[(group, [parts])] in the order the supervisor sent them."""
+    out: dict = {}
+    for p in m.get("parts") or []:
+        out.setdefault(p["group"], []).append(p)
+    return list(out.items())
+
+
+def _tok(p: dict) -> str:
+    t = tokens(p.get("tokens"))
+    return ("≈" + t) if t and p.get("approx") else t
+
+
+def group_label(name: str, parts: list) -> Text:
+    total = sum(int(p.get("tokens") or 0) for p in parts)
+    bad = any(p.get("failed") or "✗" in str(p.get("status") or "") or "⚠" in str(p.get("status") or "")
+              for p in parts)
+    t = Text.assemble((name, "bold"), "  ", (tokens(total) if total else "", "dim"))
+    if bad:
+        t.append("  ⚠", "bold red")
+    return t
+
+
+def part_label(p: dict) -> Text:
+    style = "red" if p.get("failed") or "✗" in str(p.get("status") or "") else ""
+    t = Text(str(p.get("name")), style=style)
+    if _tok(p):
+        t.append(f"  {_tok(p)}", "dim")
+    if p.get("status") and p.get("status") != "info":
+        t.append(f"  {p['status']}", "bold red" if style or "⚠" in str(p["status"]) else "dim")
+    return t
+
+
 def detail(kind: str, data: dict | None, m: dict) -> Text:
     """The detail pane for the highlighted node. Plain Text objects: nothing in a title is read as markup."""
     data = data or {}
@@ -112,8 +145,32 @@ def detail(kind: str, data: dict | None, m: dict) -> Text:
         lines = (data.get("text") or "").split("\n")
         return Text.assemble((hhmm(data.get("ts")), "dim"), "\n", "\n".join(lines[:3])[:300])
     if kind == "base":
-        return Text("What every turn carries before the conversation: persona, CLAUDE.md, tool definitions. "
-                    f"About {tokens(m.get('base')) or '?'} at the session's first request.")
+        t = Text("What every turn carries before the conversation. Expand it to check each piece loaded: "
+                 f"system prompt, persona, CLAUDE.md and memory, hooks, tools, skills. About "
+                 f"{tokens(m.get('base')) or '?'} at the session's first request.\n")
+        for g, ps in groups(m):
+            t.append("\n")
+            t.append_text(group_label(g, ps))
+        return t
+    if kind == "group":
+        t = Text.assemble((data.get("group", ""), "bold"), "\n")
+        for p in data.get("parts") or []:
+            t.append("\n")
+            t.append_text(part_label(p))
+        return t
+    if kind == "part":
+        t = Text.assemble((str(data.get("name")), "bold"))
+        for k, label in (("status", "status"), ("path", "path"), ("kind", "type"), ("hash", "hash"),
+                         ("lines", "lines"), ("note", "note")):
+            if data.get(k) not in (None, ""):
+                t.append(f"\n{label}: {data[k]}", "bold red" if k == "status" and ("✗" in str(data[k]) or
+                                                                                  "⚠" in str(data[k])) else "")
+        if _tok(data):
+            t.append(f"\ntokens: {_tok(data)}")
+        if data.get("preview"):
+            t.append("\n\n")
+            t.append(data["preview"], "dim")
+        return t
     runs = m.get("runs") or []
     if not runs:
         return Text("No session yet. Ask the instance something and its pages appear here.\n"

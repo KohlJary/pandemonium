@@ -111,8 +111,134 @@ def page_map(inst) -> dict:
                             for t in r["turns"]]
         runs.append(row)
     first = next((t.get("pos") for t in ix["turns"] if isinstance(t.get("pos"), int)), None)
-    return {"sid": inst.sid, "runs": runs, "ctx": ctx, "window": window, "base": first,
-            "loud": sum(1 for x in runs if x["loud"])}
+    usage = (getattr(inst, "context", None) or {}).get("usage") or {}
+    return {"sid": inst.sid, "runs": runs, "ctx": usage.get("totalTokens") or ctx,
+            "window": usage.get("maxTokens") or window, "base": first,
+            "loud": sum(1 for x in runs if x["loud"]), "parts": base_parts(inst, spec, cfg, ix)}
+
+
+def _preview(path: str, cues: list, n: int = 15) -> tuple[str | None, str | None]:
+    """(first n lines, note). Text that matches a loud cue isn't shown at all."""
+    from daedalus_hookkit import pages as pg
+    try:
+        text = Path(os.path.expanduser(path)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, "missing"
+    if pg._cue_hit(text, cues):
+        return None, "contains loud material: not shown"
+    return "\n".join(text.splitlines()[:n]), None
+
+
+def base_parts(inst, spec: dict, cfg: dict, ix: dict) -> list:
+    """What the session carries before the conversation, part by part, each with tokens where the CLI reports
+    them. A part nothing reports says "not reported"; nothing is guessed except hook tokens (≈ chars/4)."""
+    from daedalus_hookkit import pages as pg
+    from . import policy
+    cues = cfg.get("loud_cues") or []
+    ctx = getattr(inst, "context", None) or {}
+    usage, init = ctx.get("usage") or {}, ctx.get("init") or {}
+    started = pg.parse_time(ix["turns"][0]["ts"]) if ix.get("turns") else None
+    started = started.timestamp() if started else None
+    parts: list = []
+
+    def part(group, name, **kw):
+        parts.append({"group": group, "name": name, **kw})
+
+    secs = usage.get("systemPromptSections")
+    if secs:
+        for sec in secs:
+            part("system prompt", sec.get("name") or "?", tokens=sec.get("tokens"))
+    else:
+        part("system prompt", "Claude Code system prompt", status="not reported",
+             note=ctx.get("usage_error") or "reported after the instance's next ask")
+
+    if spec.get("persona"):
+        f = Path(os.path.expanduser(spec["persona"]))
+        f = f if f.is_absolute() else registry.instances_dir() / f
+        then = registry.state(inst.name).get("persona_hash")
+        status = ("missing ✗" if not f.exists() else
+                  "changed since session start ⚠" if then and then != spec.get("persona_hash") else "loaded ✓")
+        pv, note = _preview(str(f), cues)
+        part("persona", f.name, path=str(f), status=status, hash=spec.get("persona_hash"), preview=pv, note=note)
+    else:
+        part("persona", "(no persona file)", status="none")
+
+    mem = usage.get("memoryFiles")
+    if mem is None:
+        part("CLAUDE.md and memory", "files", status="not reported")
+    for m in mem or []:
+        p = str(m.get("path") or "")
+        exists = bool(p) and os.path.exists(os.path.expanduser(p))
+        changed = exists and started and os.path.getmtime(os.path.expanduser(p)) > started
+        pv, note = _preview(p, cues) if exists else (None, None)
+        lines = None
+        if exists and Path(p).name == "MEMORY.md":
+            lines = sum(1 for _ in open(os.path.expanduser(p), encoding="utf-8", errors="replace"))
+        part("CLAUDE.md and memory", Path(p).name or "?", path=p, kind=m.get("type"), tokens=m.get("tokens"),
+             lines=lines, preview=pv, note=note,
+             status="missing ✗" if not exists else "changed since session start ⚠" if changed else "loaded ✓")
+
+    for name, text in session_start_hooks(ix):
+        loud = pg._cue_hit(text, cues)
+        part("SessionStart hooks", name, tokens=len(text) // 4, approx=True,
+             preview=None if loud else "\n".join(text.splitlines()[:15]),
+             note="matches a loud cue: not shown" if loud else None)
+    if not any(p["group"] == "SessionStart hooks" for p in parts):
+        part("SessionStart hooks", "(none recorded in this session)")
+
+    st = usage.get("systemTools")
+    if st is not None:
+        part("tools", f"built-in ({len(st)})", tokens=sum(int(t.get("tokens") or 0) for t in st))
+    elif init.get("tool_count") is not None:
+        part("tools", f"built-in and MCP ({init['tool_count']})", status="tokens not reported")
+    else:
+        part("tools", "built-in", status="not reported")
+    servers: dict = {}
+    for t in usage.get("mcpTools") or []:
+        s = servers.setdefault(t.get("serverName") or "?", {"n": 0, "tokens": 0})
+        s["n"] += 1
+        s["tokens"] += int(t.get("tokens") or 0)
+    for s in init.get("mcp_servers") or []:
+        servers.setdefault(s.get("name") or "?", {"n": 0, "tokens": 0})["status"] = s.get("status")
+    for n, s in sorted(servers.items()):
+        bad = s.get("status") not in (None, "connected")
+        part("tools", f"mcp: {n} ({s['n']})", tokens=s["tokens"] or None,
+             status=f"{s['status']} ✗" if bad else s.get("status"), failed=bad)
+    for e in init.get("plugin_errors") or []:
+        part("tools", f"plugin: {e.get('plugin')}", status=f"failed ✗ ({e.get('type')})", failed=True)
+
+    sk, ag = usage.get("skills"), usage.get("agents")
+    part("skills and agents", "skills", tokens=(sk or {}).get("tokens") if isinstance(sk, dict) else None,
+         status=None if sk is not None else "not reported")
+    part("skills and agents", f"agents ({len(ag)})" if ag is not None else "agents",
+         tokens=sum(int(a.get("tokens") or 0) for a in ag or []) or None,
+         status=None if ag is not None else "not reported")
+
+    part("policy", policy.preset_name(inst.name), status="info")
+    return parts
+
+
+def session_start_hooks(ix: dict) -> list:
+    """[(hook, output)] for the SessionStart hooks recorded in the transcript."""
+    out = []
+    try:
+        with open(ix["transcript"], encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                if '"SessionStart' not in raw:
+                    continue
+                try:
+                    ev = json.loads(raw)
+                except ValueError:
+                    continue
+                a = ev.get("attachment") if isinstance(ev.get("attachment"), dict) else {}
+                if a.get("hookEvent") != "SessionStart":
+                    continue
+                text = str(a.get("content") or a.get("stdout") or "")
+                cmd = str(a.get("command") or a.get("hookName") or "hook")
+                out.append((f"{a.get('hookName', 'SessionStart')}: {cmd.split('/')[-1][:60]}", text))
+    except OSError:
+        pass
+    return out
 
 
 def recall_text(inst, handle: str) -> str:
@@ -189,6 +315,7 @@ class Instance:
         self.busy: str | None = None
         self.queued = 0
         self.attached: str | None = None
+        self.context: dict = {}  # the latest base breakdown from the worker (names, paths, tokens)
         self.sid = registry.state(name).get("sid")
         self.task: asyncio.Task | None = None
 
@@ -238,6 +365,9 @@ class Instance:
                 continue
             ev["name"] = self.name
             kind = ev.get("ev")
+            if kind == "context":
+                self.context = ev.get("context") or {}
+                continue  # metadata for the map; not logged or broadcast
             if kind == "ready":
                 self.sid = ev.get("sid") or self.sid
             elif kind == "started":

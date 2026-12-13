@@ -158,6 +158,10 @@ class Worker:
                     reply = await pane.send(str(req.get("text") or ""))
                     self.emit(ev="done", id=self.current, reply=reply, sid=pane.sid,
                               persona_hash=self.spec.get("persona_hash"))
+                    try:
+                        self.emit(ev="context", id=self.current, context=await pane.context())
+                    except Exception as e:  # the breakdown is a nicety; never fail an ask over it
+                        self.emit(ev="context", id=self.current, context={"usage_error": type(e).__name__})
                 except Exception as e:  # one failed ask must not take the instance down
                     self.emit(ev="error", id=self.current, error=f"{type(e).__name__}: {e}")
                 self.current = None

@@ -527,8 +527,14 @@ def make_app(here: str | None = None):
             opened = self.expanded.setdefault(name, set())
             self.query_one("#maphead", Static).update(mv.header(m, self.map_filter))
             tree.clear()
-            if m.get("runs"):
-                tree.root.add_leaf(mv.base_label(m), data={"kind": "base"})
+            if m.get("runs") or m.get("parts"):
+                base = tree.root.add(mv.base_label(m), data={"kind": "base", "handle": "@base"},
+                                     expand="@base" in opened)
+                for g, ps in mv.groups(m):
+                    gn = base.add(mv.group_label(g, ps), data={"kind": "group", "group": g, "parts": ps,
+                                                               "handle": f"@base/{g}"}, expand=f"@base/{g}" in opened)
+                    for p in ps:
+                        gn.add_leaf(mv.part_label(p), data={"kind": "part", **p})
             target = None
             for run in mv.visible(m.get("runs") or [], self.map_filter):
                 if run.get("loud"):
@@ -566,6 +572,8 @@ def make_app(here: str | None = None):
         def _run(self) -> dict | None:
             node = self.query_one("#maptree", Tree).cursor_node
             data = node.data if node is not None and isinstance(node.data, dict) else {}
+            if str(data.get("handle", "")).startswith("@base"):
+                return None
             if data.get("kind") == "turn":
                 return next((r for r in self.map_data.get("runs") or [] if r["handle"] == data["handle"]), None)
             return data if data.get("kind") == "run" else None
