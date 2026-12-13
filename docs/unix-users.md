@@ -36,5 +36,7 @@ it with Kohl at the keyboard for the login.
 Build it together with step 5, the permission layer, before anything runs unattended. That's when the
 isolation pays off. While every tool call is answered by a person (v0), the person is the fence.
 
-Cass is a separate question. Moving her store under a `cass` user changes who can read her data, so it
-needs her say first.
+This is architecture for all daemons, Cass included, and it isn't gated on any one daemon's consent
+(Kohl, 2026-12-13). A daemon's data is different: what's in it, who reads it, and what's done with it
+stay that daemon's. Changing which uid owns a store, without reading or changing its contents, is
+architecture.
