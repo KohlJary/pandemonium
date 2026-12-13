@@ -429,7 +429,7 @@ class Supervisor:
 
     log = staticmethod(lambda name, **kw: log(name, **kw))
 
-    async def ask_and_wait(self, name: str, text: str, timeout: float) -> dict | None:
+    async def ask_and_wait(self, name: str, text: str, timeout: float, started=None) -> dict | None:
         """Ask an instance and wait for its done/error event; on timeout interrupt it and return None."""
         inst = self.get(name)
         await self.ensure(inst)
@@ -438,12 +438,26 @@ class Supervisor:
             return {"ev": "error", "error": f"{name} isn't running"}
         fut = asyncio.get_running_loop().create_future()
         self.waiters[aid] = fut
+        if started:
+            started(aid)
         try:
             return await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
             self.waiters.pop(aid, None)
             inst.send({"op": "interrupt"})
             return None
+
+    def kill_pickup(self, name: str | None) -> None:
+        """The kill switch stops the item in flight, not just the next one: interrupt it and end its wait."""
+        for n, pk in self.pickups.items():
+            if (name is None or n == name) and pk.aid:
+                inst = self.instances.get(n)
+                if inst:
+                    inst.send({"op": "interrupt"})
+                fut = self.waiters.pop(pk.aid, None)
+                if fut and not fut.done():
+                    fut.set_result({"ev": "error", "error": "stopped by the kill switch", "killed": True})
+                log(n, op="pickup_killed")
 
     def worker_cmd(self, name: str) -> list:
         return (self._worker_cmd or [sys.executable, "-m", "pandemonium.instance"]) + [name]
@@ -756,12 +770,16 @@ class Supervisor:
             if name:
                 self.get(str(name))
             bus.set_off(name, not req.get("on"))
+            if not req.get("on"):
+                self.kill_pickup(name)
             log(name or "*", op="bus_on" if req.get("on") else "bus_off")
             say({"ok": True, "links": {n: l.connected for n, l in self.links.items()}})
         elif op == "pickup":
             name = str(req.get("name") or "")
             self.get(name)
             pickup.set_off(name, not req.get("on"))
+            if not req.get("on"):
+                self.kill_pickup(name)
             log(name, op="pickup_on" if req.get("on") else "pickup_off")
             say({"ok": True, "configured": name in self.pickups, "off": pickup.is_off(name)})
         elif op == "held":

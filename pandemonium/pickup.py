@@ -19,7 +19,17 @@ Kohl reads"):
 - `pan pickup NAME off` stops it, and so does `pan bus NAME off`; turning it on comes from a person, never from
   inside an instance;
 - only kind "build": outreach is never picked up (one approval, one send), and nor is anything else;
-- logs are metadata: item ids, lengths, outcomes. Titles and bodies stay in Plans.
+- logs are metadata: item ids, lengths, outcomes. Titles and bodies stay in Plans;
+- the kill switch also stops the item in flight: it's interrupted and noted "stopped by the kill switch";
+- the hour's count is kept on disk, so a restart doesn't reset it.
+
+What reaches the prompt is only what Kohl's approval covers. Plans voids an approval when an item's kind, title,
+body, phase or the phase goal changes, so those go in. An item's `why` can change without voiding it, so it is
+left out. Owner, rank and "after" can change too without voiding: they decide which approved work gets done and
+in what order, not what the work is.
+
+An instance with a "private" list can't have pickup yet: its reply goes onto Plans, which the whole house (and
+guests, in rooms that show it) can read, and there's no loud-cue or private-path filter on that reply yet.
 """
 
 from __future__ import annotations
@@ -43,7 +53,7 @@ def config(spec: dict) -> dict | None:
     if not isinstance(p, dict) or not p.get("plans"):
         return None
     member = p.get("member") or (spec.get("babelr") or {}).get("member")
-    if not member:
+    if not member or spec.get("private"):  # no filter on what its reply puts into Plans yet
         return None
     return {**DEFAULTS, **{k: p[k] for k in DEFAULTS if k in p}, "member": member}
 
@@ -59,6 +69,10 @@ def _off() -> list:
         return json.loads(off_path().read_text())
     except (OSError, ValueError):
         return []
+
+
+def _recent_path(name: str) -> Path:
+    return wire.state_dir() / f"pickup-{name}-recent.json"
 
 
 def is_off(name: str) -> bool:
@@ -103,8 +117,6 @@ def prompt(plan: dict, phase: dict, item: dict) -> str:
         f"Phase goal (what done looks like): {phase.get('goal') or '(none written)'}",
         f"Item {item['id'][:8]}: {item.get('title')}",
     ]
-    if item.get("why"):
-        parts.append(f"Why: {item['why']}")
     parts.append(f"\n{item.get('body') or '(no details)'}\n")
     parts.append(
         "Kohl approved this phase, so the work is authorized: build it the way you would in a session, under "
@@ -133,7 +145,11 @@ class Pickup:
     def __init__(self, sup, name: str, cfg: dict, agent=None):
         self.sup, self.name, self.cfg = sup, name, cfg
         self._agent = agent
-        self.recent: deque = deque()
+        try:
+            self.recent: deque = deque(json.loads(_recent_path(name).read_text()))
+        except (OSError, ValueError):
+            self.recent = deque()
+        self.aid: str | None = None  # the ask in flight, so the kill switch can stop it
         self.task: asyncio.Task | None = None
         self.current: str | None = None  # the item id being worked
 
@@ -184,21 +200,35 @@ class Pickup:
         if not work:
             return "nothing"
         plan, phase, item = work[0]
+        self.recent.append(time.time())  # counted before anything can fail, so a failing start can't spin
+        _recent_path(self.name).parent.mkdir(parents=True, exist_ok=True)
+        _recent_path(self.name).write_text(json.dumps(list(self.recent)))
         await asyncio.to_thread(self._req, "POST", f"{BASE}/items/{item['id']}/status", {"status": "in_progress"})
-        await asyncio.to_thread(self.comment, plan, item,
-                                f"Picked up by @{self.cfg['member']}'s Pandemonium instance ({self.name}), "
-                                "unattended. Its reply lands here as a comment.")
-        self.recent.append(time.time())
+        try:
+            await asyncio.to_thread(self.comment, plan, item,
+                                    f"Picked up by @{self.cfg['member']}'s Pandemonium instance ({self.name}), "
+                                    "unattended. Its reply lands here as a comment.")
+        except Exception as e:  # in progress with no note would never be retaken or explained
+            try:
+                await asyncio.to_thread(self.comment, plan, item,
+                                        f"Blocked (left in progress): pickup failed to start ({type(e).__name__})")
+            except Exception:
+                pass
+            self.sup.log(self.name, op="pickup_start_failed", item=item["id"][:8], error=type(e).__name__)
+            return "error"
         self.current = item["id"]
         self.sup.log(self.name, op="pickup_start", item=item["id"][:8], left=len(work) - 1)
         self.sup.broadcast({"ev": "pickup", "name": self.name, "item": item["id"][:8], "state": "started"})
         try:
-            ev = await self.sup.ask_and_wait(self.name, prompt(plan, phase, item), 60 * int(self.cfg["max_minutes"]))
+            ev = await self.sup.ask_and_wait(self.name, prompt(plan, phase, item), 60 * int(self.cfg["max_minutes"]),
+                                             started=lambda aid: setattr(self, "aid", aid))
         finally:
-            self.current = None
+            self.current, self.aid = None, None
         reply = (ev or {}).get("reply") or ""
         if ev is None:
             state, text = "blocked", f"no reply within {self.cfg['max_minutes']} minutes, so it was interrupted"
+        elif ev.get("killed"):
+            state, text = "blocked", "stopped by the kill switch"
         elif ev.get("ev") != "done":
             state, text = "blocked", f"the ask failed: {ev.get('error') or ev.get('ev')}"
         else:
