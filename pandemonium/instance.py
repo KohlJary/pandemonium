@@ -90,6 +90,31 @@ class Worker:
             await pane.close()
         self.emit(ev="attached", id=self.current, here=new)
 
+    async def fork_before(self, pane, h: str) -> None:
+        """The next ask continues from just before run h: that run and everything after it become pages."""
+        from daedalus_hookkit import pages as pg
+        from . import reincarnate as rc
+        from .pane import transcript_path
+        path = transcript_path(self.spec["cwd"], pane.sid)
+        ix = pg.update(pane.sid, path, pane.cfg)
+        pairs = pg.flagged_runs(pane.sid, ix, pane.cfg)
+        k = next((i for i, (r, _) in enumerate(pairs) if pg.handle(pane.sid, r) == h), None)
+        if k is None:
+            self.emit(ev="error", error=f"no run {h}")
+            return
+        fork_at = rc.fork_point(ix, pairs[k][0])
+        left = [pg.handle(pane.sid, r) for r, _ in pairs[k:]]
+        table = pg.pages(pane.sid, ix, pane.cfg, before_seg=ix["seg"] + 1) or "(no pages)"
+        seed = (f"[Pandemonium: Kohl reincarnated you from just before page {h}. That page and everything after "
+                f"it were left behind ({', '.join(left)}); any of them can be recalled by handle, loud ones only "
+                f"if Kohl raises them.]\n\n{table}")
+        old = pane.sid
+        if fork_at:
+            pane.fork = (old, fork_at, seed)
+        else:
+            await pane.renew(seed)
+        self.emit(ev="reincarnated", **{"from": old, "left": left, "fork_at": fork_at})
+
     def make_pane(self):
         from .pane import Pane
         from daedalus_hookkit import pages as pg
@@ -159,6 +184,11 @@ class Worker:
                         old = pane.sid
                         await pane.renew(self.renewal_seed(pane.cfg, old, "a person reincarnated you from the cockpit"))
                         self.emit(ev="reincarnated", **{"from": old, "left": [], "renewed": True})
+                elif msg.get("op") == "fork_before":
+                    if self.current:
+                        self.emit(ev="error", error="busy: reincarnate when it's idle")
+                    elif pane.sid:
+                        await self.fork_before(pane, str(msg.get("handle") or ""))
                 elif msg.get("op") == "perm_answer":
                     fut = self.waiting.get(msg.get("pid"))
                     if fut and not fut.done():

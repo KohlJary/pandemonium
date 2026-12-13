@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -50,6 +51,83 @@ def page_table(inst) -> str:
     cfg.update(spec.get("page_config") or {})
     ix = pg.update(inst.sid, path, cfg)
     return pg.pages(inst.sid, ix, cfg, before_seg=ix["seg"] + 1) or "(one page so far)"
+
+
+WINDOW = 200_000  # tokens; an instance's "context_window" overrides it
+
+
+def _session(inst):
+    from daedalus_hookkit import pages as pg
+    from .pane import transcript_path
+    if not inst.sid:
+        return None
+    spec = registry.load(inst.name)
+    path = transcript_path(spec["cwd"], inst.sid)
+    if not path.is_file():
+        return None
+    cfg = pg.config()
+    cfg.update(spec.get("page_config") or {})
+    return spec, cfg, pg.update(inst.sid, path, cfg)
+
+
+def _first_text(ix: dict, turn: dict, n: int) -> str:
+    from daedalus_hookkit import pages as pg
+    try:
+        with open(ix["transcript"], "rb") as f:
+            f.seek(int(turn.get("at") or 0))
+            ev = json.loads(f.readline())
+        text = pg.user_text(ev) if isinstance(ev, dict) else None
+    except (OSError, ValueError):
+        text = None
+    text = (text or "").strip()
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def page_map(inst) -> dict:
+    """The context map as data, for the cockpit's tree. One entry per run: handle, span, turn count, token
+    share, in the window or paged out. A loud run carries its handle and times and nothing else: no title,
+    no turn text, ever."""
+    from daedalus_hookkit import pages as pg
+    got = _session(inst)
+    if not got:
+        return {"sid": inst.sid, "runs": []}
+    spec, cfg, ix = got
+    pairs = pg.flagged_runs(inst.sid, ix, cfg)
+    ctx = int(ix.get("last_ctx") or 0)
+    window = int(spec.get("context_window") or WINDOW)
+    runs = []
+    for k, (r, loud) in enumerate(pairs):
+        start = r["turns"][0].get("pos")
+        nxt = pairs[k + 1][0] if k + 1 < len(pairs) else None
+        end = (nxt["turns"][0].get("pos") if nxt and nxt["seg"] == r["seg"]
+               else (ctx if r["seg"] == ix["seg"] else None))
+        row = {"handle": pg.handle(inst.sid, r), "from": r["from"], "to": r["to"], "turns": len(r["turns"]),
+               "in_window": r["seg"] == ix["seg"], "why": r.get("why"),
+               "tokens": (end - start) if isinstance(start, int) and isinstance(end, int) and end >= start
+               else None, "loud": bool(loud)}
+        if not loud:
+            row["title"] = _first_text(ix, r["turns"][0], 70)
+            row["items"] = [{"i": t["i"], "ts": t.get("ts"), "text": _first_text(ix, t, 300)}
+                            for t in r["turns"]]
+        runs.append(row)
+    first = next((t.get("pos") for t in ix["turns"] if isinstance(t.get("pos"), int)), None)
+    return {"sid": inst.sid, "runs": runs, "ctx": ctx, "window": window, "base": first,
+            "loud": sum(1 for x in runs if x["loud"])}
+
+
+def recall_text(inst, handle: str) -> str:
+    """A run's text for loading back into the instance. Never a loud run's."""
+    from daedalus_hookkit import pages as pg
+    got = _session(inst)
+    if not got:
+        raise ValueError("no session")
+    _, cfg, ix = got
+    for r, loud in pg.flagged_runs(inst.sid, ix, cfg):
+        if pg.handle(inst.sid, r) == handle:
+            if loud:
+                raise ValueError("that run is loud: it's loaded only if Kohl raises it, in their own words")
+            return pg.recall(ix, handle)
+    raise ValueError(f"no run {handle} in this session")
 
 
 def history(inst, n: int = 6) -> list:
@@ -330,6 +408,15 @@ class Supervisor:
         text, err = await asyncio.to_thread(link.open, m["dm"], m.get("message") or {})
         if err:
             return self.hold(name, m, f"can't read it ({err})")
+        for pat in (claim or {}).get("skip") or []:
+            # A claim can leave some messages to another service on the same channel (a queue's /approve,
+            # /veto, /retry): not woken on, not held, just left where that service reads them.
+            try:
+                if re.search(pat, text or ""):
+                    log(name, op="bus_skipped", sender=m.get("sender"), dm=m.get("dm"), rule=pat)
+                    return None
+            except re.error:
+                log(name, op="bus_bad_skip", rule=pat)
         m = {**m, "text": text}
         link.recent.append(time.time())
         inst = self.get(name)
@@ -464,6 +551,35 @@ class Supervisor:
         elif op == "history":
             inst = self.get(str(req.get("name")))
             say({"ok": True, "turns": await asyncio.to_thread(history, inst, int(req.get("n") or 6))})
+        elif op == "map":
+            inst = self.get(str(req.get("name")))
+            say({"ok": True, **(await asyncio.to_thread(page_map, inst))})
+        elif op == "recall":
+            inst = self.get(str(req.get("name")))
+            h = str(req.get("handle") or "")
+            try:
+                text = await asyncio.to_thread(recall_text, inst, h)
+            except ValueError as e:
+                say({"ok": False, "error": str(e)})
+                return False
+            await self.ensure(inst)
+            aid = inst.ask(f"[Pandemonium: Kohl recalled page {h} into your context from the cockpit. Read it; "
+                           f"reply only 'loaded {h}'.]\n\n{text}")
+            log(inst.name, op="recall", handle=h)
+            say({"ok": bool(aid), "id": aid})
+        elif op == "loud":
+            from daedalus_hookkit import pages as pg
+            h = str(req.get("handle") or "")
+            try:
+                pg.set_loud(h, bool(req.get("loud", True)))
+            except ValueError as e:
+                say({"ok": False, "error": str(e)})
+                return False
+            log(str(req.get("name") or "*"), op="mark_loud", handle=h)
+            say({"ok": True})
+        elif op == "fork_before":
+            inst = self.get(str(req.get("name")))
+            say({"ok": inst.send({"op": "fork_before", "handle": str(req.get("handle") or "")})})
         elif op == "pages":
             inst = self.get(str(req.get("name")))
             say({"ok": True, "pages": await asyncio.to_thread(page_table, inst)})

@@ -62,6 +62,7 @@ class Pane:
         self.dropped_auth = use_plan_login() if plan_login else []
         self.hooks: dict | None = None  # SDK hooks, e.g. the permission layer's PreToolUse
         self.add_dirs: list = []  # a folder a person attached by launching pan there
+        self.fork: tuple | None = None  # (old sid, fork_at uuid, seed): the next send starts there
 
     def _options(self, **kw) -> ClaudeAgentOptions:
         if self.persona:
@@ -107,6 +108,11 @@ class Pane:
             self.lives.append({"from": old, "left": handles, "fork_at": fork_at})
             self.on_event("reincarnated", {"from": old, "left": handles, "fork_at": fork_at})
             prompt = text + "\n\n" + prompt
+        elif self.fork:
+            old, fork_at, seed = self.fork
+            self.fork = None
+            await self._connect(resume=old, resume_session_at=fork_at, fork_session=True)
+            prompt = seed + "\n\n" + prompt
         elif self.client is None:
             await self._connect(**({"resume": self.sid} if self.sid else {}))
         if self.seed and not self.sid:

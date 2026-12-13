@@ -11,6 +11,9 @@ $HOUSE_RESPONDERS):
      "private": true},
     {"account": "daedalus", "from": "*",       "owner": "daedalus-sessions"}]}
 
+A claim owned by pandemoniumd can carry "skip": ["^/"], regexes on the decrypted text: a matching message
+wakes nothing and isn't held, because another service on the same channel answers it (a queue's /approve).
+
 The first claim that matches wins. `from` is a local username, "@agents" (agent and service accounts),
 "@people" (everyone else), or "*". The bus delivers a DM only when its claim's owner is "pandemoniumd" or no
 claim matches; cutting over is editing this file. The bus never fails over: when an owner's unit is down,

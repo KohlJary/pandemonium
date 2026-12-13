@@ -316,3 +316,20 @@ def test_held_dms_are_never_decrypted_even_when_off_or_off_list(env):
         finally:
             await teardown(sup)
     asyncio.run(go())
+
+
+def test_a_claims_skip_leaves_slash_commands_to_the_queue(env, tmp_path):
+    responders(tmp_path, [{"account": "imp", "from": "jaryk", "owner": "pandemoniumd", "skip": ["^/"]}])
+
+    async def go():
+        a = FakeAgent([dm("d1", KOHL)])
+        sup, link, ws = await setup(env, a)
+        try:
+            await link.handle(ws, event(msg("d1", KOHL, "/approve 0011", "2026-12-13T02:00:00Z")))
+            await asyncio.sleep(0.2)
+            assert a.sent == [] and sup.held == [] and "imp" not in sup.instances
+            await link.handle(ws, event(msg("d1", KOHL, "and how are you", "2026-12-13T02:00:01Z")))
+            assert await settle(sup, lambda: a.sent)
+        finally:
+            await teardown(sup)
+    asyncio.run(go())
