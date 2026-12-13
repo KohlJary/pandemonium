@@ -198,7 +198,10 @@ def base_parts(inst, spec: dict, cfg: dict, ix: dict) -> list:
     for t in usage.get("mcpTools") or []:
         s = servers.setdefault(key(t.get("serverName")), {"n": 0, "tokens": 0, "name": t.get("serverName") or "?"})
         s["n"] += 1
-        s["tokens"] += int(t.get("tokens") or 0)
+        if t.get("isLoaded") is False:  # deferred: only its name is in context until a tool search loads it
+            s["deferred"] = s.get("deferred", 0) + int(t.get("tokens") or 0)
+        else:
+            s["tokens"] += int(t.get("tokens") or 0)
     for s in init.get("mcp_servers") or []:
         row = servers.setdefault(key(s.get("name")), {"n": 0, "tokens": 0})
         row.update(status=s.get("status"), name=s.get("name") or "?")
@@ -206,6 +209,7 @@ def base_parts(inst, spec: dict, cfg: dict, ix: dict) -> list:
         n = s["name"]
         bad = s.get("status") not in (None, "connected")
         part("tools", f"mcp: {n} ({s['n']})", tokens=s["tokens"] or None,
+             note=f"deferred: {s['deferred']} tokens if all loaded" if s.get("deferred") else None,
              status=f"{s['status']} ✗" if bad else s.get("status"), failed=bad)
     for e in init.get("plugin_errors") or []:
         part("tools", f"plugin: {e.get('plugin')}", status=f"failed ✗ ({e.get('type')})", failed=True)
