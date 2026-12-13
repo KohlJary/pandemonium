@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import uuid
 
@@ -32,6 +33,7 @@ class Worker:
         self.waiting: dict = {}  # pid -> future
         self.current: str | None = None
         self.gate_why: dict = {}  # tool_use_id -> why the permission layer sent it to a person
+        self.attached: str | None = None  # the folder pan was launched in, for this session
 
     def emit(self, **ev) -> None:
         self.out.write(wire.dumps(ev))
@@ -58,7 +60,7 @@ class Worker:
         call, so a person's edit applies at once."""
         from . import policy
         tool, tool_input = hook_input.get("tool_name", ""), hook_input.get("tool_input") or {}
-        decision, why = policy.decide(tool, tool_input, policy.load(self.name), self.spec["cwd"])
+        decision, why = policy.decide(tool, tool_input, policy.load(self.name), self.spec["cwd"], self.attached)
         if decision is None:
             return {}
         if decision != "allow":
@@ -67,6 +69,25 @@ class Worker:
             self.gate_why[hook_input.get("tool_use_id") or tool_use_id] = why
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
                                        "permissionDecisionReason": f"Pandemonium: {why}"}}
+
+    async def attach(self, pane, here: str) -> None:
+        """Work in the folder a person launched pan in, from the familiar's own home (its CLAUDE.md, memory and
+        hooks still load). One folder per session: a different one starts a new session seeded with the page
+        table, so two projects' threads never blend. The home folder (or ~, or /) means no folder."""
+        from . import policy
+        real = os.path.realpath(os.path.expanduser(here))
+        new = real if policy.attachable(real) and real != os.path.realpath(self.spec["cwd"]) else None
+        if new == self.attached:
+            return
+        old = pane.sid
+        self.attached, pane.add_dirs = new, ([new] if new else [])
+        where = new or "your home folder only"
+        if old:
+            await pane.renew(self.renewal_seed(pane.cfg, old, f"a person attached you to {where}"))
+            self.emit(ev="reincarnated", id=self.current, **{"from": old, "left": [], "renewed": True})
+        else:
+            await pane.close()
+        self.emit(ev="attached", id=self.current, here=new)
 
     def make_pane(self):
         from .pane import Pane
@@ -106,6 +127,8 @@ class Worker:
                 self.current = req.get("id")
                 self.emit(ev="started", id=self.current)
                 try:
+                    if req.get("here") is not None:
+                        await self.attach(pane, req["here"])
                     reply = await pane.send(str(req.get("text") or ""))
                     self.emit(ev="done", id=self.current, reply=reply, sid=pane.sid,
                               persona_hash=self.spec.get("persona_hash"))
@@ -133,7 +156,7 @@ class Worker:
                         self.emit(ev="error", error="busy: renew when it's idle")
                     elif pane.sid:
                         old = pane.sid
-                        pane.renew(self.renewal_seed(pane.cfg, old, "a person reincarnated you from the cockpit"))
+                        await pane.renew(self.renewal_seed(pane.cfg, old, "a person reincarnated you from the cockpit"))
                         self.emit(ev="reincarnated", **{"from": old, "left": [], "renewed": True})
                 elif msg.get("op") == "perm_answer":
                     fut = self.waiting.get(msg.get("pid"))

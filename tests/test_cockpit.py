@@ -21,7 +21,7 @@ def test_cockpit_lists_asks_and_clears_the_permission_queue(env):  # noqa: F811
             async with app.run_test() as pilot:
                 await pilot.pause(0.3)
                 assert app.selected == "imp"
-                assert "imp is stopped" in str(app.query_one("#mid").lines[0].text)
+                assert "imp is stopped" in app.query_one("#mid").lines[0]
                 await pilot.press("escape", "question_mark")
                 assert type(app.screen).__name__ == "Help"
                 await pilot.press("escape")
@@ -56,6 +56,10 @@ def test_cockpit_lists_asks_and_clears_the_permission_queue(env):  # noqa: F811
                 assert await until(lambda: "allowed" in app.logs["imp"])
                 assert await until(lambda: app.perms == [])
                 assert any(line.startswith("✓ allowed Bash") for line in app.logs["imp"])
+                copied = []
+                app.copy_to_clipboard = copied.append
+                await pilot.press("y")
+                assert copied == ["allowed"]
                 app.exit()
         finally:
             asyncio.run_coroutine_threadsafe(down(sup, task), loop).result(10)

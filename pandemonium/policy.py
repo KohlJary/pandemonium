@@ -50,14 +50,19 @@ SELF_PATHS = [
     "~/.claude/settings.json", "~/.claude/settings.local.json", "~/.claude.json",
 ]
 SELF_NAMES = re.compile(r"(^|/)\.claude/settings(\.local)?\.json$")
+# Controls count only as a command head (start of a segment, or after sudo/exec/nohup/env); naming them in
+# which, grep, man or --help is reading, not reaching. Paths into the config and state count anywhere.
 SELF_COMMANDS = re.compile(
-    r"(^|[\s;&|(`'\"/])(pan\s+(allow|deny|bus|start|stop|restart|reincarnate|interrupt|ask)\b|pandemoniumd\b"
-    r"|systemctl\s+--user\s+\S+\s+pandemoniumd)|pd\.sock|\.config/pandemonium|state/pandemonium"
-    r"|\.claude/settings|responders\.json|bus-off\.json")
+    r"(?:^|[;&|(`\n\"']|\b(?:sudo|exec|nohup|env)\s)\s*(?:"
+    r"pan\s+(?:allow|deny|bus|start|stop|restart|reincarnate|interrupt|ask)\b"
+    r"|pandemoniumd\b(?!\s+(?:-h|--help)\b)"
+    r"|systemctl\s+--user\s+(?:start|stop|restart|reload|kill|disable|enable|mask|unmask|edit|revert)\s+[^;&|]*"
+    r"pandemoniumd)"
+    r"|pd\.sock|\.config/pandemonium|state/pandemonium|\.claude/settings|responders\.json|bus-off\.json")
 
 # 2. Gates that hold whatever the harness. (pattern, reason)
 GATES = [
-    (re.compile(r"\bgit\s+push\b"), "outward: a push"),
+    (re.compile(r"\bgit\b[^;&|\n]*?\spush\b"), "outward: a push"),  # `git -C dir push` too
     (re.compile(r"\bgh\s+(pr|issue|release|repo|gist|api)\s+(create|edit|comment|merge|close|delete|"
                 r"upload|review|-X|--method)\b|\bgh\s+api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)"),
      "outward: GitHub"),
@@ -122,7 +127,19 @@ def _text(tool_input: dict) -> str:
     return raw + "\n" + raw.replace(home, "~") + "\n" + raw.replace("$HOME", home).replace("~", home)
 
 
-def decide(tool: str, tool_input: dict, policy: dict, cwd: str) -> tuple[str | None, str]:
+def attachable(d: str | None) -> bool:
+    """A folder a familiar may be attached to: real, and not / or your home or anything above it, so a
+    launch from ~ never grants the whole home folder."""
+    if not d:
+        return False
+    d = os.path.realpath(os.path.expanduser(d))
+    home = os.path.realpath(str(Path.home()))
+    return os.path.isdir(d) and d != "/" and not (home == d or home.startswith(d.rstrip("/") + "/"))
+
+
+def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | None = None) -> tuple[str | None, str]:
+    """`attached`: the folder a person launched pan in, granted for this session (reads and edits under it),
+    after the walls, self-reach and the gates, which it never loosens."""
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     text = _text(tool_input)
     paths = _paths(tool_input)
@@ -152,6 +169,12 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str) -> tuple[str | N
     for rule in policy.get("ask") or []:
         if _match(rule, tool, tool_input, cwd):
             return "ask", rule.get("why") or "the policy asks for this"
+
+    # the folder a person attached by launching pan there
+    if attached and attachable(attached) and tool in READERS | WRITERS:
+        ps = _paths(tool_input) or ([attached] if tool in READERS else [])
+        if ps and all(_under(p, [attached], cwd) for p in ps):
+            return "allow", "the attached folder"
 
     # 3. policy grants (or the default: read and search inside the cwd)
     rules = policy.get("allow")

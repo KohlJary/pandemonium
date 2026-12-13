@@ -19,8 +19,14 @@ from __future__ import annotations
 
 import json
 import socket
+from pathlib import Path
 
 from . import cli, wire
+
+
+def short(p: str) -> str:
+    home = str(Path.home())
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
 
 
 def request(req: dict) -> dict:
@@ -46,19 +52,29 @@ Esc leaves the ask box (Esc again returns). Then:
   r       reincarnate: the next ask starts a fresh session seeded with the map
   s       start or stop the instance
   m       refresh the map
+  y / Y   copy the last reply / its last code block to the clipboard
   ?       this help        q  quit (the daemons carry on)
+
+Select text in the stream with the mouse; Ctrl+C copies it. (Shift+drag uses your terminal's own
+selection instead.)
 
 Same things from a shell: pan ls · pan ask NAME "..." · pan perms · pan allow ID"""
 
 
-def make_app():
+def make_app(here: str | None = None):
+    """`here`: the folder the cockpit was launched in. Asks carry it, so a familiar works there (policy.attachable:
+    never /, ~ or above; then nothing is attached)."""
+    import os
+    from . import policy
+    here = here if here is not None else os.getcwd()
+    here = here if policy.attachable(here) else None
     from textual import work
     from textual.app import App, ComposeResult
     from textual.binding import Binding
     from textual.containers import Horizontal, Vertical
     from textual.screen import ModalScreen
     from textual.message import Message
-    from textual.widgets import Footer, ListItem, ListView, Label, RichLog, Static, TextArea
+    from textual.widgets import Footer, ListItem, ListView, Label, Log, Static, TextArea
 
     class AskBox(TextArea):
         """The ask box: multi-line, grows with its text. Enter sends; Ctrl+J or Shift+Enter adds a line."""
@@ -109,6 +125,7 @@ def make_app():
             Binding("a", "allow", "allow"), Binding("d", "deny", "deny"),
             Binding("i", "interrupt", "interrupt"), Binding("r", "renew", "reincarnate"),
             Binding("s", "toggle", "start/stop"), Binding("m", "map", "map"),
+            Binding("y", "yank", "copy reply"), Binding("Y", "yank_code", "copy code", show=False),
             Binding("question_mark", "help", "help"), Binding("q", "quit", "quit"),
             Binding("escape", "leave_ask", "leave the ask box", show=False),
             Binding("up", "pick(-1)", show=False), Binding("down", "pick(1)", show=False),
@@ -124,12 +141,13 @@ def make_app():
             self.closing = False
             self.running: dict[str, bool] = {}
             self.histories: set = set()  # instances whose past was loaded once
+            self.last_reply: dict[str, str] = {}
 
         def compose(self) -> ComposeResult:
             with Horizontal():
                 yield ListView(id="left")
                 with Vertical(id="center"):
-                    yield RichLog(id="mid", wrap=True, markup=False)
+                    yield Log(id="mid", highlight=False)  # Log, not RichLog: its text can be selected
                     yield AskBox(id="ask", soft_wrap=True, show_line_numbers=False)
                 with Vertical(id="right"):
                     yield ListView(id="perms")
@@ -151,6 +169,7 @@ def make_app():
         # ---- state from the supervisor ----
         def refresh_instances(self) -> None:
             r = request({"op": "ls"})
+            self.attached = {i["name"]: i.get("attached") for i in r.get("instances", [])}
             lv = self.query_one("#left", ListView)
             lv.clear()
             if not r.get("ok"):
@@ -187,19 +206,19 @@ def make_app():
 
         def select(self, name: str) -> None:
             self.selected = name
-            mid = self.query_one("#mid", RichLog)
+            mid = self.query_one("#mid", Log)
             mid.clear()
-            self.query_one("#center").border_title = name
+            self.query_one("#center").border_title = f"{name} @ {short(here)}" if here else name
             if not self.logs.get(name) and name not in self.histories:
                 self.histories.add(name)
                 self.load_history(name)
             for line in self.logs.get(name, []):
-                mid.write(line)
+                self.write_mid(line)
             if not self.logs.get(name):
                 if self.running.get(name):
-                    mid.write(f"{name} is running and idle. Type below and press Enter to ask it.")
+                    self.write_mid(f"{name} is running and idle. Type below and press Enter to ask it.")
                 else:
-                    mid.write(f"{name} is stopped. Type below and press Enter to wake it (it resumes its last "
+                    self.write_mid(f"{name} is stopped. Type below and press Enter to wake it (it resumes its last "
                               f"session), or press Esc then s to start it idle.")
             ask = self.query_one("#ask", AskBox)
             ask.placeholder = f"ask {name} (Enter sends)"
@@ -218,6 +237,8 @@ def make_app():
                     lines.append(f"[loud page {t['loud']}: not shown]")
                 else:
                     lines += [f"> {t.get('user')}", t.get("reply") or "", ""]
+                    if t.get("reply"):
+                        self.last_reply.setdefault(name, t["reply"])
             lines.append("(now)")
             self.logs[name] = lines + self.logs.get(name, [])
 
@@ -225,7 +246,7 @@ def make_app():
             self.logs.setdefault(name, []).append(line)
             del self.logs[name][:-2000]
             if name == self.selected:
-                self.query_one("#mid", RichLog).write(line)
+                self.write_mid(line)
 
         @work(thread=True, exclusive=True, group="watch")
         def watch_events(self) -> None:
@@ -271,6 +292,8 @@ def make_app():
             elif kind == "bus_held":
                 self.say(name, f"✉ held from @{ev.get('sender')}: {ev.get('why')}")
             elif kind == "done":
+                if ev.get("reply"):
+                    self.last_reply[name] = ev["reply"]
                 if ev.get("id") not in self.streamed and ev.get("reply"):
                     self.say(name, ev["reply"])
                 self.streamed.discard(ev.get("id"))
@@ -278,6 +301,36 @@ def make_app():
             if kind in ("started", "done", "error", "ready", "reincarnated", "bus_held", "bus_wake"):
                 self.refresh_instances()
                 self.refresh_perms()
+
+        def write_mid(self, text: str) -> None:
+            """Log doesn't wrap, so lines are wrapped here to the pane's width (and again on a resize)."""
+            import textwrap
+            mid = self.query_one("#mid", Log)
+            width = max(20, (mid.size.width or 100) - 2)
+            for para in str(text).split("\n"):
+                for line in textwrap.wrap(para, width, replace_whitespace=False, drop_whitespace=False) or [""]:
+                    mid.write_line(line)
+
+        def on_resize(self, event) -> None:
+            if self.selected:
+                self.select(self.selected)
+
+        def action_yank(self) -> None:
+            text = self.last_reply.get(self.selected or "")
+            if text:
+                self.copy_to_clipboard(text)
+                self.notify(f"copied {self.selected}'s last reply ({len(text)} chars)")
+            else:
+                self.notify("no reply to copy yet", severity="warning")
+
+        def action_yank_code(self) -> None:
+            import re
+            blocks = re.findall(r"```[^\n]*\n(.*?)```", self.last_reply.get(self.selected or "", ""), re.S)
+            if blocks:
+                self.copy_to_clipboard(blocks[-1].rstrip("\n"))
+                self.notify("copied the last code block")
+            else:
+                self.notify("no code block in the last reply", severity="warning")
 
         def action_help(self) -> None:
             self.push_screen(Help())
@@ -297,7 +350,8 @@ def make_app():
                 self.select(names[(i + step) % len(names)])
 
         def check_action(self, action: str, parameters) -> bool | None:
-            if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit") \
+            if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit", "yank",
+                          "yank_code") \
                     and isinstance(self.focused, AskBox):
                 return False
             return True
@@ -329,7 +383,7 @@ def make_app():
             except SystemExit as e:
                 self.call_from_thread(self.say, name, f"! {e}")
                 return
-            s.sendall(wire.dumps({"op": "ask", "name": name, "text": text}))
+            s.sendall(wire.dumps({"op": "ask", "name": name, "text": text, **({"here": here} if here else {})}))
             for ev in cli.lines(s):  # the watch connection shows the stream; this just holds the ask open
                 if ev.get("ok") is False:
                     self.call_from_thread(self.say, name, f"! {ev.get('error')}")

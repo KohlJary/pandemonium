@@ -89,7 +89,15 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
   in the middle (asks, tool calls as they happen, replies), and on the right the permission queue
   from *every* instance as one list (`a` allow, `d` deny) above the selected instance's context map.
   `i` interrupts, `r` reincarnates (the next ask starts a fresh session seeded with the page table),
-  `s` starts or stops. It holds no keys and stores nothing. Close it and the daemons carry on.
+  `s` starts or stops, `y` copies the last reply and `Y` its last code block. Mouse-select text in
+  the stream and Ctrl+C copies it. It holds no keys and stores nothing. Close it and the daemons
+  carry on.
+- **Work where you are.** Launch `pan` (or `pan ask NAME --here "..."`) in a project folder and the
+  familiar works there. It keeps its own home, so its CLAUDE.md, memory and hooks still load, and the
+  folder is attached to the session. Reads and edits under it are granted for that session, because
+  launching there is your say-so. The gates, walls and self-reach rules don't loosen. One folder per
+  session: switching starts a new session seeded with the page table, so two projects' threads never
+  blend. Launching from `~`, `/` or anything above your home attaches nothing.
 - **`pan`**: `ls`, `start | stop | restart NAME`, `ask NAME "..."`, `interrupt NAME`,
   `reincarnate NAME`, `pages NAME`, `perms`, `allow PID`, `deny PID [why]`, `watch`, `bus`, `held`.
 - **Personas.** Each instance is a file at `~/.config/pandemonium/instances/NAME.json`: a `cwd`

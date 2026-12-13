@@ -110,6 +110,7 @@ class Instance:
         self.restarts = 0
         self.busy: str | None = None
         self.queued = 0
+        self.attached: str | None = None
         self.sid = registry.state(name).get("sid")
         self.task: asyncio.Task | None = None
 
@@ -171,6 +172,8 @@ class Instance:
                                         **({"persona_hash": ev["persona_hash"]} if ev.get("persona_hash") else {}))
             elif kind == "perm":
                 self.sup.perm_opened(self.name, ev)
+            elif kind == "attached":
+                self.attached = ev.get("here")
             log(self.name, op=kind, id=ev.get("id"), tool=ev.get("tool"), decision=ev.get("decision"),
                 why=ev.get("why") if kind in ("policy", "perm") else None,
                 chars=len(ev.get("reply") or ev.get("text") or "") or None, left=ev.get("left"))
@@ -182,9 +185,9 @@ class Instance:
         self.proc.stdin.write(wire.dumps(msg))
         return True
 
-    def ask(self, text: str) -> str | None:
+    def ask(self, text: str, here: str | None = None) -> str | None:
         aid = uuid.uuid4().hex[:12]
-        if not self.send({"op": "ask", "id": aid, "text": text}):
+        if not self.send({"op": "ask", "id": aid, "text": text, **({"here": here} if here else {})}):
             return None
         self.queued += 1
         return aid
@@ -192,6 +195,7 @@ class Instance:
     def info(self) -> dict:
         running = bool(self.proc and self.proc.returncode is None)
         return {"name": self.name, "running": running, "busy": self.busy, "queued": self.queued,
+                "attached": self.attached,
                 "sid": self.sid, "restarts": self.restarts}
 
 
@@ -433,7 +437,7 @@ class Supervisor:
             q: asyncio.Queue = asyncio.Queue()
             self.watchers.add(q)
             try:
-                aid = inst.ask(str(req.get("text") or ""))
+                aid = inst.ask(str(req.get("text") or ""), req.get("here"))
                 if not aid:
                     say({"ok": False, "error": f"{inst.name} isn't running"})
                     return False

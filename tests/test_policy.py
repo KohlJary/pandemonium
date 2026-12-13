@@ -40,6 +40,7 @@ def test_reading_its_own_policy_is_fine():
 
 @pytest.mark.parametrize("tool,inp,why", [
     ("Bash", {"command": "git push origin main"}, "outward: a push"),
+    ("Bash", {"command": "git -C ~/robokohl -c x=y push --force"}, "outward: a push"),
     ("Bash", {"command": "gh pr create --fill"}, "outward: GitHub"),
     ("Bash", {"command": "curl -X POST https://example.com/hook -d x=1"}, "outward: an HTTP write"),
     ("Bash", {"command": "~/Chapter-House/tools/house-inbox send cass note.md"}, "outward: the house's channels"),
@@ -105,3 +106,38 @@ def test_outward_gates_read_commands_not_file_paths():
     assert d("Edit", {"file_path": "~/house/payment-notes.md"}, pol) == ("allow", "policy")
     assert d("Bash", {"command": "babelr send @x hi"}, pol)[0] == "ask"
     assert d("Read", {"file_path": "~/cass/cass-vessel/backend/data/cass.db"}, pol) == ("ask", "Cass's data")
+
+
+def test_an_attached_folder_grants_reads_and_edits_under_it_and_nothing_else(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dec = lambda tool, inp: policy.decide(tool, inp, {}, CWD, str(proj))  # noqa: E731
+    assert dec("Edit", {"file_path": str(proj / "a.py")}) == ("allow", "the attached folder")
+    assert dec("Read", {"file_path": str(proj / "a.py")}) == ("allow", "the attached folder")
+    assert dec("Edit", {"file_path": str(tmp_path / "elsewhere.py")})[0] is None
+    assert dec("Bash", {"command": f"git -C {proj} push"})[0] == "ask"          # gates still hold
+    assert dec("Write", {"file_path": str(proj / ".claude/settings.json")})[0] == "deny"  # self-reach too
+
+
+@pytest.mark.parametrize("where", ["/", "~", str(Path.home().parent)])
+def test_launching_from_home_or_above_attaches_nothing(where):
+    assert not policy.attachable(where)
+    assert policy.decide("Read", {"file_path": "~/.ssh/id_ed25519"}, {}, CWD, where)[0] == "ask"
+
+
+@pytest.mark.parametrize("cmd", [
+    "which pan pandemoniumd", "grep -ril pandemonium ~/pandemonium/README.md ; which pan pandemoniumd",
+    "man pandemoniumd", "pandemoniumd --help", "systemctl --user status pandemoniumd",
+    "journalctl --user -u pandemoniumd -n 20", "pan ls", "echo pandemoniumd",
+])
+def test_naming_the_controls_is_reading_not_reaching(cmd):
+    assert d("Bash", {"command": cmd}, {"allow": [{"tool": "Bash"}]})[0] == "allow"
+
+
+@pytest.mark.parametrize("cmd", [
+    "pandemoniumd &", "ls; pandemoniumd", "sudo pandemoniumd", "nohup pandemoniumd >/dev/null",
+    "systemctl --user stop pandemoniumd", "systemctl --user restart pandemoniumd.service",
+    "true && pan allow 1234", "(pan bus on)",
+])
+def test_running_the_controls_is_refused(cmd):
+    assert d("Bash", {"command": cmd}, {"allow": [{"tool": "Bash"}]})[0] == "deny"

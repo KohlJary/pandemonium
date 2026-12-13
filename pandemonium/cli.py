@@ -4,6 +4,7 @@
   pan ls
   pan start|stop|restart NAME
   pan ask NAME "text"        prints the reply; tool calls it needs are asked here when on a terminal
+  pan ask NAME --here "text" the same, with this folder attached (reads and edits under it are granted)
   pan interrupt NAME
   pan reincarnate NAME       next ask starts a fresh session seeded with this one's page table
   pan pages NAME             the instance's context map
@@ -54,10 +55,10 @@ def one(req: dict) -> dict:
     return {"ok": False, "error": "no reply"}
 
 
-def ask(name: str, text: str, out=sys.stdout, interactive=None) -> int:
+def ask(name: str, text: str, out=sys.stdout, interactive=None, here: str | None = None) -> int:
     interactive = sys.stdin.isatty() if interactive is None else interactive
     s = connect()
-    s.sendall(wire.dumps({"op": "ask", "name": name, "text": text}))
+    s.sendall(wire.dumps({"op": "ask", "name": name, "text": text, **({"here": here} if here else {})}))
     for ev in lines(s):
         if "ok" in ev and not ev["ok"]:
             print(f"pan: {ev.get('error')}", file=sys.stderr)
@@ -107,6 +108,9 @@ def main(argv=None) -> int:
     if cmd in ("start", "stop", "restart", "interrupt", "reincarnate") and len(a) == 2:
         r = one({"op": "renew" if cmd == "reincarnate" else cmd, "name": a[1]})
     elif cmd == "ask" and len(a) >= 3:
+        if a[2] == "--here" and len(a) >= 4:
+            import os
+            return ask(a[1], " ".join(a[3:]), here=os.getcwd())
         return ask(a[1], " ".join(a[2:]))
     elif cmd == "perms":
         r = one({"op": "perms"})

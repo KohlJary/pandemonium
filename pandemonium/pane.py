@@ -61,12 +61,15 @@ class Pane:
         self.lives: list = []  # [{"from": sid, "to": sid, "left": [handles], "fork_at": uuid}]
         self.dropped_auth = use_plan_login() if plan_login else []
         self.hooks: dict | None = None  # SDK hooks, e.g. the permission layer's PreToolUse
+        self.add_dirs: list = []  # a folder a person attached by launching pan there
 
     def _options(self, **kw) -> ClaudeAgentOptions:
         if self.persona:
             kw.setdefault("system_prompt", {"type": "preset", "preset": "claude_code", "append": self.persona})
         if self.hooks:
             kw.setdefault("hooks", self.hooks)
+        if self.add_dirs:
+            kw.setdefault("add_dirs", list(self.add_dirs))
         return ClaudeAgentOptions(cwd=self.cwd, model=self.model, can_use_tool=self.can_use_tool,
                                   setting_sources=self.setting_sources, **kw)
 
@@ -124,9 +127,11 @@ class Pane:
                 self.sid = msg.session_id
         return "\n".join(out)
 
-    def renew(self, seed: str) -> None:
-        """Start the next message in a fresh session, seeded (the cockpit's reincarnate button)."""
+    async def renew(self, seed: str | None) -> None:
+        """Start the next message in a fresh session, seeded (reincarnate, or a new attached folder). The
+        live connection goes too: kept, it would carry the old session on under the new seed."""
         self.lives.append({"from": self.sid, "left": [], "fork_at": None, "renewed": True})
+        await self.close()
         self.sid, self.seed = None, seed
 
     async def close(self) -> None:
