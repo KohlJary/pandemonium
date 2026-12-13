@@ -141,3 +141,37 @@ def test_naming_the_controls_is_reading_not_reaching(cmd):
 ])
 def test_running_the_controls_is_refused(cmd):
     assert d("Bash", {"command": cmd}, {"allow": [{"tool": "Bash"}]})[0] == "deny"
+
+
+# Every gate fires on a verb that sends and never on a mention (Kohl: remove governors that aren't load-bearing).
+MENTIONS = [
+    "rg foo ~/babelr", "cd ~/babelr && npm test", "git log --grep push", "git -C ~/babelr status",
+    "grep -r 'git push' docs/", "gh pr view 12", "gh api repos/x/y/pulls", "curl -s https://example.com/x",
+    "echo http://example.com -d", "rg house-inbox ~/Chapter-House", "house-press --help", "cat ~/mail/notes",
+    "rg payment src/", "python -m pytest tests/test_payment.py", "ls ~/.ssh", "rg 'npm publish' docs",
+    "rg stripe src/", "cat ~/babelr/packages/agent-client-py/babelr_agent/client.py",
+    "~/Chapter-House/tools/house-wiki push pandemonium page.md -m why", "ls ~/cass/cass-vessel/backend/tests/data/",
+]
+ACTIONS = [
+    ("git push", "outward: a push"), ("git -C ~/babelr push origin main", "outward: a push"),
+    ("cd x && git push --force", "outward: a push"), ("bash -c 'git push'", "outward: a push"), ("gh pr create --fill", "outward: GitHub"),
+    ("gh api repos/x/y/issues -f title=hi", "outward: GitHub"),
+    ("curl -X POST https://example.com/h", "outward: an HTTP write"),
+    ("curl https://example.com/h --data-binary @x", "outward: an HTTP write"),
+    ("~/Chapter-House/tools/house-inbox send cass note.md", "outward: the house's channels"),
+    ("house-press draft post.md", "outward: the house's channels"),
+    ("babelr send @eris hi", "outward: the house's channels"),
+    ("python -c 'import babelr_agent as b; b.Client().send(dm, \"hi\")'", "outward: the house's channels"),
+    ("npm publish", "outward: a publish"), ("ssh kohl@box uptime", "outward: a remote host"),
+    ("mail -s hi someone < note", "outward: mail"), ("stripe payment_intents create --amount 5", "money"),
+]
+
+
+@pytest.mark.parametrize("cmd", MENTIONS)
+def test_a_mention_passes(cmd):
+    assert d("Bash", {"command": cmd}, {"allow": [{"tool": "Bash"}]}) == ("allow", "policy")
+
+
+@pytest.mark.parametrize("cmd,why", ACTIONS)
+def test_a_sending_verb_asks(cmd, why):
+    assert d("Bash", {"command": cmd}, {"allow": [{"tool": "Bash"}]}) == ("ask", why)

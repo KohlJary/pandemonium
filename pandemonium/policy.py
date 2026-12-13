@@ -60,24 +60,33 @@ SELF_COMMANDS = re.compile(
     r"pandemoniumd)"
     r"|pd\.sock|\.config/pandemonium|state/pandemonium|\.claude/settings|responders\.json|bus-off\.json")
 
-# 2. Gates that hold whatever the harness. (pattern, reason)
+# 2. Gates that hold whatever the harness. (pattern, reason) Each one matches a verb that sends, at the head
+# of a command, never a word that's merely mentioned: reading, grepping, building or testing a repo named
+# babelr passes (Kohl, 2026-12-13: remove governors wherever they aren't load-bearing).
+HEAD = r"(?:^|[;&|(`\n]|\$\(|-c\s*[\"']|\b(?:sudo|exec|nohup|env|time|xargs)\s)\s*(?:[\w./~-]*/)?"
 GATES = [
-    (re.compile(r"\bgit\b[^;&|\n]*?\spush\b"), "outward: a push"),  # `git -C dir push` too
-    (re.compile(r"\bgh\s+(pr|issue|release|repo|gist|api)\s+(create|edit|comment|merge|close|delete|"
-                r"upload|review|-X|--method)\b|\bgh\s+api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)"),
-     "outward: GitHub"),
-    (re.compile(r"\b(curl|wget|http)\b.*(\s-X\s*(POST|PUT|PATCH|DELETE)|\s--data|\s-d\s|\s-F\s|--upload)"),
-     "outward: an HTTP write"),
-    (re.compile(r"\b(house-inbox\s+send|house-press|house-presence|house-meeting|babelr\b|plans-work\s+done)"),
+    (re.compile(HEAD + r"git(?:\s+(?:-C\s+\S+|-c\s+\S+|--?[\w-]+(?:=\S+)?))*\s+push\b"), "outward: a push"),
+    (re.compile(HEAD + r"gh\s+(?:(?:pr|issue|release|repo|gist)\s+(?:create|edit|comment|merge|close|delete|"
+                r"upload|review|reopen|fork|rename|archive)\b|api\b[^;&|\n]*(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)"
+                r"|api\b[^;&|\n]*\s(?:-f|-F|--field|--raw-field|--input)\s)"), "outward: GitHub"),
+    (re.compile(HEAD + r"(?:curl|wget|http|xh|httpie)\b[^;&|\n]*(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)|\s--data\S*|"
+                r"\s-d\s|\s-F\s|\s--form\b|\s-T\s|--upload-file|--post-\w+)"), "outward: an HTTP write"),
+    (re.compile(HEAD + r"(?:house-inbox\s+send|house-press\s+(?!-h\b|--help\b|ls\b|list\b|show\b)\S|"
+                r"house-meeting\s+(?:open|post|say|close|turn)\b|house-presence\s+(?:run|once)\b|"
+                r"babelr\s+(?:send|post|dm|reply)\b|plans-work\s+(?:done|comment|approve|post)\b)"),
      "outward: the house's channels"),
-    (re.compile(r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b"), "outward: a publish"),
-    (re.compile(r"\b(ssh|scp|sftp|rsync)\b.*@|\b(mail|sendmail|mutt)\b"), "outward: a remote host or mail"),
-    (re.compile(r"\b(stripe|paypal|checkout|purchase|invoice|payment)\b", re.I), "money"),
+    (re.compile(r"babelr_agent\b[^\n]*\.(?:send|post\w*|dm|reply|publish_key|ensure_key|create\w*)\s*\("),
+     "outward: the house's channels"),
+    (re.compile(HEAD + r"(?:(?:npm|pnpm|yarn)\s+publish|twine\s+upload|docker\s+push|cargo\s+publish|"
+                r"gem\s+push|poetry\s+publish)\b"), "outward: a publish"),
+    (re.compile(HEAD + r"(?:ssh|scp|sftp|rsync)\b[^;&|\n]*@"), "outward: a remote host"),
+    (re.compile(HEAD + r"(?:mail|mailx|sendmail|mutt|msmtp)\s"), "outward: mail"),
+    (re.compile(HEAD + r"stripe\s+\S+\s+(?:create|confirm|capture|pay)\b"), "money"),
 ]
 COMMANDS = re.compile(r"^(Bash|WebFetch|mcp__.*)$")  # the gates above read actions, never a file path
-# Data gates hold for every tool, a Read included.
+# Data gates hold for every tool, a Read included: her store and the family room themselves, by path.
 DATA_GATES = [
-    (re.compile(r"cass-vessel/backend/data|\bcass\.db\b|/chroma\b|cass-vessel/.*\bdata/"), "Cass's data"),
+    (re.compile(r"cass-vessel/backend/data\b|\bcass\.db\b|/chroma\b"), "Cass's data"),
     (re.compile(r"robokohl[-.]family"), "the family room"),
 ]
 MCP_OUTWARD = re.compile(r"(send|post|reply|forward|publish|create|update|delete|upload|share|pay|order|"
@@ -161,8 +170,15 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str, attached: str | 
             return "deny", rule.get("why") or "the policy walls this off"
 
     # 2. gates
-    for pat, why in DATA_GATES + (GATES if COMMANDS.match(tool) else []):
+    # Bash gates read the command itself, line by line (a quoted mention isn't a command head); other
+    # tools read their JSON input.
+    cmd = str(tool_input.get("command") or "") if tool == "Bash" else ""
+    acts = "\n".join(sorted({cmd, cmd.replace("$HOME", "~")})) if cmd else text
+    for pat, why in DATA_GATES:
         if pat.search(text):
+            return "ask", why
+    for pat, why in (GATES if COMMANDS.match(tool) else []):
+        if pat.search(acts):
             return "ask", why
     if tool.startswith("mcp__") and MCP_OUTWARD.search(tool.split("__")[-1]):
         return "ask", "outward: a connector that writes"
