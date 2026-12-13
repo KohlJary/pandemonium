@@ -7,6 +7,8 @@ allow rules, so nothing slips past it by being pre-allowed. Four outcomes, in th
    changes come from Kohl's hand. Writing its policy, Pandemonium's config or state, a Claude Code settings
    file, the responders file or the kill switch; running `pan` or `pandemoniumd` controls; touching the
    supervisor's socket. Fixed in code: no policy file can switch these off.
+   Walls too: the eval sets (robokohl/eval, robokohl/data, robokohl-eval) are refused by every tool, and a
+   policy's "deny" rules add walls of its own.
 2. **ask**: the gates that hold whatever the harness (the spec's list). Anything going out (pushes, posts,
    DMs, mail, uploads, remote shells), anything of Cass's, the family room and eval data, money. Always a
    person, through the queue, with the reason shown; no policy file can pre-allow these either.
@@ -14,7 +16,8 @@ allow rules, so nothing slips past it by being pre-allowed. Four outcomes, in th
    person edits (rule 1 keeps the instance out of it).
 4. **None**: no opinion; Claude Code's own rules decide, and anything they'd ask about waits in the queue.
 
-Missing policy file: reading and searching inside the instance's cwd is allowed, nothing else is.
+Missing policy file: reading and searching inside the instance's cwd is allowed. A read or search the policy
+doesn't grant asks a person (Claude Code alone would allow it); everything else falls to Claude Code's rules.
 
 This reads commands as text, so it is a guardrail, not a sandbox: a determined process under the same uid
 can get around it. The kernel-enforced version is one Unix user per daemon (docs/unix-users.md).
@@ -25,7 +28,8 @@ Policy file:
      {"tool": "Edit", "under": ["~/robokohl"]},                     # paths, after ~ and symlinks
      {"tool": "Write", "under": ["~/robokohl"]},
      {"tool": "Bash", "prefix": ["git status", "git diff", "pytest"]}],  # simple commands only
-   "ask": [{"tool": "Bash", "contains": "docker"}]}                 # more gates of your own
+   "ask": [{"tool": "Bash", "contains": "docker"}],                 # more gates of your own
+   "deny": [{"tool": "*", "contains": "secrets/"}]}                 # more walls of your own
 """
 
 from __future__ import annotations
@@ -64,11 +68,16 @@ GATES = [
     (re.compile(r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b"), "outward: a publish"),
     (re.compile(r"\b(ssh|scp|sftp|rsync)\b.*@|\b(mail|sendmail|mutt)\b"), "outward: a remote host or mail"),
     (re.compile(r"cass-vessel/backend/data|\bcass\.db\b|/chroma\b|cass-vessel/.*\bdata/"), "Cass's data"),
-    (re.compile(r"robokohl[-.]family|robokohl-eval|/eval/"), "the family room or eval data"),
+    (re.compile(r"robokohl[-.]family"), "the family room"),
     (re.compile(r"\b(stripe|paypal|checkout|purchase|invoice|payment)\b", re.I), "money"),
 ]
 MCP_OUTWARD = re.compile(r"(send|post|reply|forward|publish|create|update|delete|upload|share|pay|order|"
                          r"purchase|label|trash|draft)", re.I)
+# Walls: never, by any tool, whatever the policy. Eval sets stay unseen or they stop measuring anything
+# (RoboKohl, 2026-12-13: "an ask is one sleepy tap from breaking that"). A policy's "deny" adds its own.
+WALLS = [
+    (re.compile(r"robokohl/eval\b|robokohl/data\b|robokohl-eval\b"), "the eval wall"),
+]
 SHELL_META = re.compile(r"[;&|`$<>\n]|\b(xargs|eval|exec)\b")
 
 
@@ -122,6 +131,14 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str) -> tuple[str | N
         if tool != "Read" and SELF_COMMANDS.search(text):
             return "deny", "self-reach: an instance never edits its own permissions or controls"
 
+    # walls, fixed and the policy's own
+    for pat, why in WALLS:
+        if pat.search(text) or any(pat.search(_real(p, cwd)) for p in paths):
+            return "deny", why
+    for rule in policy.get("deny") or []:
+        if _match(rule, tool, tool_input, cwd):
+            return "deny", rule.get("why") or "the policy walls this off"
+
     # 2. gates
     for pat, why in GATES:
         if pat.search(text):
@@ -139,6 +156,9 @@ def decide(tool: str, tool_input: dict, policy: dict, cwd: str) -> tuple[str | N
     for rule in rules:
         if _match(rule, tool, tool_input, cwd):
             return "allow", "policy"
+    if tool in READERS:
+        # Claude Code allows reads anywhere by default; here a read the policy doesn't grant is a person's call.
+        return "ask", "a read outside what the policy grants"
     return None, ""
 
 

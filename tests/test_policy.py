@@ -44,7 +44,7 @@ def test_reading_its_own_policy_is_fine():
     ("Bash", {"command": "curl -X POST https://example.com/hook -d x=1"}, "outward: an HTTP write"),
     ("Bash", {"command": "~/Chapter-House/tools/house-inbox send cass note.md"}, "outward: the house's channels"),
     ("Bash", {"command": "sqlite3 ~/cass/cass-vessel/backend/data/cass.db .tables"}, "Cass's data"),
-    ("Read", {"file_path": "~/.local/share/robokohl-family/room.md"}, "the family room or eval data"),
+    ("Read", {"file_path": "~/.local/share/robokohl-family/room.md"}, "the family room"),
     ("mcp__claude_ai_Gmail__send_message", {"to": "x"}, "outward: a connector that writes"),
 ])
 def test_the_house_gates_always_ask_even_when_the_policy_allows_everything(tool, inp, why):
@@ -54,7 +54,8 @@ def test_the_house_gates_always_ask_even_when_the_policy_allows_everything(tool,
 def test_no_policy_file_means_read_inside_the_cwd_only():
     assert d("Read", {"file_path": f"{CWD}/notes.md"})[0] == "allow"
     assert d("Grep", {"pattern": "x"})[0] == "allow"
-    assert d("Read", {"file_path": "/etc/hostname"})[0] is None   # Claude Code's own rules, then the queue
+    assert d("Read", {"file_path": "/etc/hostname"}) == ("ask", "a read outside what the policy grants")
+    assert d("Grep", {"pattern": "x", "path": "/etc"})[0] == "ask"
     assert d("Write", {"file_path": f"{CWD}/notes.md"})[0] is None
     assert d("Bash", {"command": "ls"})[0] is None
 
@@ -81,3 +82,18 @@ def test_a_symlink_into_the_config_is_still_self_reach(tmp_path):
     target = Path.home() / ".config" / "pandemonium"
     os.symlink(target, link)
     assert policy.decide("Write", {"file_path": str(link / "policies" / "imp.json")}, {}, str(tmp_path))[0] == "deny"
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Read", {"file_path": "~/robokohl/eval/set1.jsonl"}),
+    ("Grep", {"pattern": "x", "path": f"{HOME}/robokohl/data"}),
+    ("Glob", {"pattern": "**/*", "path": "~/.local/share/robokohl-eval"}),
+    ("Bash", {"command": "cat ~/robokohl/eval/answers.md"}),
+])
+def test_the_eval_wall_is_refused_not_asked(tool, inp):
+    assert d(tool, inp, {"allow": [{"tool": "*"}]}) == ("deny", "the eval wall")
+
+
+def test_a_policy_can_add_walls():
+    pol = {"allow": [{"tool": "*"}], "deny": [{"tool": "*", "contains": "secrets/", "why": "secrets"}]}
+    assert d("Read", {"file_path": f"{CWD}/secrets/key"}, pol) == ("deny", "secrets")

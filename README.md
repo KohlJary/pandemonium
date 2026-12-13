@@ -100,16 +100,17 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
 - **The permission layer**: license by blast radius, as code. Every tool call goes through a
   PreToolUse hook *before* Claude Code's own allow rules, so being pre-allowed doesn't slip past it.
   It decides in this order:
-  1. **Refused, always**: anything that would widen the daemon's own reach. That means editing its
+  1. **Refused, always**: the eval wall (an eval set read even once stops measuring anything), walls
+     a policy adds, and anything that would widen the daemon's own reach. That means editing its
      policy, Pandemonium's config or state, a Claude Code settings file, the responders file or its
      kill switch, or running `pan`/`pandemoniumd` controls. On top of that, the supervisor refuses
      control requests from any process an instance started. Nothing expands its own reach.
   2. **A person, always**: pushes, posts, DMs, mail, uploads, remote shells, anything of Cass's, the
-     family room and eval data, and money. These wait in the queue with the reason shown, and no
+     family room, and money. These wait in the queue with the reason shown, and no
      policy can pre-allow them.
   3. **Allowed**: what `~/.config/pandemonium/policies/NAME.json` grants. A person writes that file,
      and rule 1 keeps the daemon out of it. With no file, the daemon can read and search its own
-     folder and nothing more.
+     folder. Any other read asks a person, even though Claude Code alone would allow it.
   4. **Everything else**: Claude Code's own rules decide, and anything they'd ask about waits in the
      queue. Unanswered for 10 minutes means denied.
 
