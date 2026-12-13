@@ -194,13 +194,16 @@ def base_parts(inst, spec: dict, cfg: dict, ix: dict) -> list:
     else:
         part("tools", "built-in", status="not reported")
     servers: dict = {}
+    key = lambda n: re.sub(r"[^a-z0-9]+", "_", str(n or "?").lower())  # init says "claude.ai Gmail", /context "claude_ai_Gmail"
     for t in usage.get("mcpTools") or []:
-        s = servers.setdefault(t.get("serverName") or "?", {"n": 0, "tokens": 0})
+        s = servers.setdefault(key(t.get("serverName")), {"n": 0, "tokens": 0, "name": t.get("serverName") or "?"})
         s["n"] += 1
         s["tokens"] += int(t.get("tokens") or 0)
     for s in init.get("mcp_servers") or []:
-        servers.setdefault(s.get("name") or "?", {"n": 0, "tokens": 0})["status"] = s.get("status")
-    for n, s in sorted(servers.items()):
+        row = servers.setdefault(key(s.get("name")), {"n": 0, "tokens": 0})
+        row.update(status=s.get("status"), name=s.get("name") or "?")
+    for _, s in sorted(servers.items()):
+        n = s["name"]
         bad = s.get("status") not in (None, "connected")
         part("tools", f"mcp: {n} ({s['n']})", tokens=s["tokens"] or None,
              status=f"{s['status']} ✗" if bad else s.get("status"), failed=bad)
