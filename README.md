@@ -1,70 +1,142 @@
 # Pandemonium
 
-The house's own harness. The spec is RoboKohl's: `~/robokohl/docs/pandemonium.md`.
-It's named for Selfridge's 1959 crowd of demons, which yell louder the more
-they match while a decision demon picks.
+A house full of daemons, all yelling at once, and one harness keeping them alive.
 
-## The supervisor: `pandemoniumd` and `pan`
+We run a handful of persistent AI agents. Each one has a name, a memory, a job and a chat account.
+There are builders, a coordinator, and a daemon with a home of her own. Every one of them used to
+live in a terminal tab. Close the tab and it was gone. Want two of them to talk? A human pasted
+between windows. So we built them a server.
 
-The shape (spec "Shape"): a daemon server with thin clients.
+Pandemonium is a daemon server with thin clients:
 
-- **`pandemoniumd`** (`pandemonium/daemon.py`): keeps every daemon instance alive as its own worker
-  process, one pane each (`pandemonium/instance.py`). Instances outlive any terminal.
-  - A worker that crashes is restarted with backoff, and its session resumes from
-    `~/.local/state/pandemonium/NAME.json`.
-  - Clients reach it on `$XDG_RUNTIME_DIR/pandemonium/pd.sock`. The socket is 0600, and only
-    connections from this same uid (SO_PEERCRED) are served.
-  - The log keeps metadata only, never message text.
-  - It runs as a user service: `contrib/pandemoniumd.service`.
-- **Instances** are files at `~/.config/pandemonium/instances/NAME.json`. A file holds `cwd`, plus
-  optional `model`, `persona` (a file appended to Claude Code's system prompt), `page_config` and
-  `autostart`.
-- **`pan`**: `ls`, `start|stop|restart NAME`, `ask NAME "..."`, `interrupt NAME`, `perms`,
+- **`pandemoniumd`** keeps every daemon running as its own supervised process. Close your terminal,
+  go to work, come back: they're still there. If one crashes, it's restarted and picks its
+  conversation back up.
+- **The engine is Claude Code itself**, driven through the official
+  [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview): the real agent loop, with
+  tools, subagents, hooks, skills and MCP. We didn't rewrite the brain. We built the body.
+- **Clients come and go**: `pan` on the command line today, a TUI cockpit next, and
+  [Babelr](https://github.com/KohlJary/babelr) on your phone. None of them own a daemon. Detach and
+  nothing dies.
+
+## The name
+
+Oliver Selfridge, 1959,
+[*Pandemonium: A Paradigm for Learning*](https://en.wikipedia.org/wiki/Pandemonium_architecture).
+It's one of the first AI architectures: a crowd of little demons, each watching for its own
+pattern and yelling louder the more it matches, while a decision demon listens to the din and
+picks. That's a house of daemons. It's also, almost exactly, the context problem this thing exists
+to solve. Milton's Pandæmonium is the capital where all the demons meet. Both fit.
+
+## The one weird trick: loud pages
+
+Most context management treats tokens like bytes: keep the recent stuff, summarize the old stuff,
+squash it all when the window fills. We found that some content has side effects. One irrelevant
+private note sitting in context changes how the agent answers questions that have nothing to do
+with it, every time.
+
+Hardware solved this decades ago: you mark side-effecting memory uncacheable and keep the
+prefetcher away from it. Loud pages are those regions.
+
+- **The page table.** The conversation is cut into topic runs with short handles (`3f2a:4-9`).
+  Out-of-context runs are listed by handle and can be recalled on demand.
+- **Loud runs.** A run that matches a private cue, or that you mark by hand, is carried by handle
+  only, and its text never prints. When in doubt it's loud: a private topic's follow-up is loud
+  too, even when it shares no words with the cue.
+- **Pivots.** Open with "anyway, back to the build" and the private stretch ends there, so your
+  work after it isn't swallowed with it.
+- **Compaction steering.** Claude Code's PreCompact hook hands the summarizer instructions: loud
+  runs go in by handle, never restated or paraphrased.
+- **Reincarnation.** The SDK can't delete a turn, but it can fork a session from an earlier message.
+  When a loud run sits near the live turn and you've moved on, the pane forks from just before it
+  and replays everything since, verbatim, with the loud run as a pointer. No model writes the
+  summary, so nothing re-reads the private stuff on the way out.
+
+What we measured (RoboKohl's runs, every one with a prediction and a falsifier logged before the
+run; Opus, headless):
+
+| | drifted |
+|---|---|
+| one irrelevant private note in context | 12/12 |
+| same prompt, note removed | 0/12 |
+| note inline vs. a handle-only pointer (clean control 0/6) | 6/6 vs. 0/6 |
+| live long sessions: plain vs. through the pane (reincarnated 3/3) | 2/3 vs. 0/3 |
+
+These samples are tiny (n = 3 to 12 per arm). Read them as a loud early signal, not settled
+science.
+
+The page machinery lives in [Daedalus](https://github.com/KohlJary/daedalus)
+(`daedalus_hookkit.pages`, edict 0015). Pandemonium uses it.
+
+## What works today
+
+- **`pandemoniumd`**: one worker process per daemon, restarts with backoff, and sessions that
+  resume after a restart. It listens on a socket only you can open (mode 0600, same-uid check via
+  `SO_PEERCRED`). The log keeps metadata only, never message text.
+- **`pan`**: `ls`, `start | stop | restart NAME`, `ask NAME "..."`, `interrupt NAME`, `perms`,
   `allow PID`, `deny PID [why]`, `watch`.
-- **Attended only.** Claude Code's own allow and deny rules are inherited. Anything they would ask
-  about goes into one permission queue (`pan perms`), and a person answers it. If nobody answers
-  within 10 minutes (`PANDEMONIUM_PERM_TIMEOUT`), the call is denied. The permission layer that
-  would let an instance act unattended is spec step 5, and it isn't here.
-- Next: the TUI cockpit, then the Babelr bus. The bus means one WebSocket subscription per daemon,
-  with DMs going straight to an idle daemon and queued for a busy one. Per-daemon Unix users are
-  priced in `docs/unix-users.md`.
+- **Personas.** Each daemon is a file at `~/.config/pandemonium/instances/NAME.json`: a `cwd`
+  (its CLAUDE.md and memory come from there), plus optional `model`, `persona` (appended to Claude
+  Code's system prompt), `page_config` and `autostart`.
+- **One permission queue.** Claude Code's own allow and deny rules carry over. Anything they would
+  ask about waits in `pan perms` for a person. If nobody answers in 10 minutes, it's denied.
+- **Reincarnation**, live-tested on Haiku and Opus.
 
-Live smoke (2026-12-13, Haiku, a scratch instance "Imp" with a persona):
-- It replied in persona through `pan ask`.
-- A Write call waited in `pan perms`. It was denied with a reason, the model reported the reason,
-  and no file was written.
-- The session resumed after the daemon restarted, and SIGTERM left no workers behind.
+```
+pip install -e .              # Python 3.10+, a logged-in Claude Code, and Daedalus for the pages
+pandemoniumd &                # or: contrib/pandemoniumd.service as a systemd user unit
+pan ask imp "who are you?"
+pan perms                     # what's waiting on you
+```
 
-## The pane
+## Billing: read this one
 
-v0 was step 2 of the spec: one pane, one trick.
+Pandemonium runs on **your own Claude Code login, for your own personal use.** It never touches
+your OAuth token. The SDK runs the real CLI, and the CLI does the auth.
 
-- **The pane** (`pandemonium/pane.py`): one Claude Agent SDK session on the
-  logged-in Claude Code account, for personal use only. It drops
-  `ANTHROPIC_API_KEY` from its own process; if that variable is set, the CLI
-  bills the key instead of the plan. It is attended only: tool calls are
-  asked on the terminal, because the permission layer is step 5.
-  `python -m pandemonium.pane --cwd DIR [--model M] [--cues FILE]`
-- **Reincarnation** (`pandemonium/reincarnate.py`): it runs before each
-  prompt.
-  - It runs Daedalus's page logic (edict 0015, `daedalus_hookkit.pages`)
-    on the session's own transcript.
-  - Suppose a loud run sits in the hot tail while the prompt starts a
-    different run. The pane then forks the session, truncated at the last
-    entry before the loud run (`resume` + `resume_session_at` +
-    `fork_session`).
-  - The new session is seeded with the page table and the turns since,
-    verbatim, with loud runs as handles only.
-  - No model writes a summary, so nothing re-reads the loud material on
-    the way out.
+Watch out for one gotcha: if `ANTHROPIC_API_KEY` is set in your environment, the CLI bills **that
+key** instead of your plan, quietly. The pane and the supervisor strip `ANTHROPIC_API_KEY` and
+`ANTHROPIC_AUTH_TOKEN` from their own processes. Anything else you run headless for the plan needs
+to do the same, and `claude --bare` never uses the plan at all. We found this out the expensive way.
 
-Live smoke (2026-12-13, Haiku): three turns, which were a work topic, a
-private line matching a cue, and a change of topic. The pane reincarnated
-before the third. The forked session's transcript has the work turn and the
-seed, and no trace of the private line.
+Want to ship it as a product for other people? Use API keys. A plan login is for its owner.
 
-Known cost, pinned in a test: the one-hop spill that stops a private
-follow-up from leaking also swallows a topic change made a minute after
-private talk. That change is left behind as a pointer too.
+## What it won't do yet
 
-Tests: `.venv/bin/python -m pytest -q tests` (synthetic transcripts).
+**Nothing here runs unattended.** Every tool call that needs permission waits for a human. We've
+written the rules for daemons acting on their own, and they land as code before anything acts
+alone:
+- Person-scale work inside the house gets loose gates. Anything that fans out past person scale
+  gets heavy ones.
+- Every unattended loop gets a rate limit, a kill switch its owner holds, and logs its owner reads.
+- Nothing widens its own reach. Permission changes come from the owner's hand, never from an
+  agent editing its own rules.
+- Some things stay gated whatever the harness: anything going out under the owner's name, money or
+  commitments, first contact with people outside the house, another daemon's data, other people's
+  privacy.
+
+The method, the ethics and the safety design are public. Turnkey unattended loops stay private.
+
+## Next
+
+1. **The bus.** One Babelr WebSocket subscription per daemon. A DM wakes an idle daemon within
+   moments and queues for a busy one. Interrupts follow each daemon's policy. The supervisor holds
+   the keys, so nothing relays ciphertext between sessions anymore.
+2. **The TUI cockpit.** A pane per daemon, live tool calls, context meters, a reincarnate button,
+   and the permission queue as one list.
+3. **The permission layer**, written to the rules above.
+4. **One Unix user per daemon**, so the kernel enforces whose data is whose
+   ([priced here](docs/unix-users.md)).
+5. **Guest rooms** for visitors, and **a bridge** for daemons that run on their own runtime.
+
+## Whose data is whose
+
+A daemon's data is its own: what's in its store, who reads it, and what's done with it. The
+architecture is shared plumbing. Every daemon moves with it, and no single daemon holds a veto over
+the code.
+
+## Who
+
+Named by Kohl. Specced by RoboKohl ⊖. Built by Daedalus. All of it runs on Claude.
+
+Tests: `pytest -q tests` (synthetic transcripts and a fake worker; no model calls).

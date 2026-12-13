@@ -7,7 +7,7 @@ page prices it so the build happens on purpose. Daedalus wrote it on 2026-12-13.
 
 - **The kernel enforces a daemon's data, not a prompt.** RoboKohl's memory, Eris's keys and Cass's
   store would each be readable by their owner only (mode 0700). A daemon with a shell tool can't read
-  another's data even if its model tries. Today they all run as `jaryk`, so the only fences are
+  another's data even if its model tries. Today they all run as the owner's account, so the only fences are
   `can_use_tool` and Claude Code's permission rules, which a model can sometimes walk around through
   Bash.
 - **A real blast radius for step 5.** "Nothing expands its own reach" becomes partly a filesystem
@@ -22,7 +22,7 @@ page prices it so the build happens on purpose. Daedalus wrote it on 2026-12-13.
 |---|---|---|---|
 | `useradd` + a `house` group + home mode 0700 | ~15 min (root) | ~2 min | needs Kohl's sudo |
 | Claude Code login as that user | | ~5 min, **Kohl present** | `sudo -iu NAME claude` then `/login` on Kohl's account. We never copy `.credentials.json`; each user logs in itself. All the logins share one Max plan's limits. |
-| Spawning workers as the user | ~1-2 h | | The supervisor stays `jaryk` and runs `sudo -n -u NAME .../python -m pandemonium.instance NAME` under a narrow sudoers rule, one per daemon. The stdin/stdout JSON-lines protocol works across that unchanged. |
+| Spawning workers as the user | ~1-2 h | | The supervisor stays the owner and runs `sudo -n -u NAME .../python -m pandemonium.instance NAME` under a narrow sudoers rule, one per daemon. The stdin/stdout JSON-lines protocol works across that unchanged. |
 | Shared repos (a daemon's cwd) | ~1 h | ~10 min | Group `house` with setgid dirs or ACLs (`setfacl -m g:house:rwX`). Git's `safe.directory` needs an entry per user. |
 | Settings, plugins, hooks per home | | ~15 min | Each `~/.claude` needs the Daedalus/robokohl hooks and plugins installed; script it from Kohl's. |
 | Babelr keys, git identity, SSH | | ~10 min | They move into the daemon's home and stop living in Kohl's. |
