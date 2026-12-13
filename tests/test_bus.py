@@ -14,6 +14,8 @@ ME = {"id": "me", "preferredUsername": "imp", "uri": HOME + "imp"}
 KOHL = {"id": "k", "preferredUsername": "jaryk", "uri": HOME + "jaryk"}
 ROBO = {"id": "r", "preferredUsername": "robokohl", "uri": HOME + "robokohl"}
 IMPOSTOR = {"id": "x", "preferredUsername": "jaryk", "uri": "https://elsewhere.example/users/jaryk"}
+CASS = {"id": "c", "preferredUsername": "cass", "uri": HOME + "cass", "kind": "agent"}
+ERIS = {"id": "e", "preferredUsername": "eris", "uri": HOME + "eris", "kind": "agent"}
 
 
 class FakeAgent:
@@ -21,6 +23,7 @@ class FakeAgent:
 
     def __init__(self, dms, history=None):
         self._dms, self.history, self.sent, self.refetched = dms, history or {}, [], 0
+        self.opened = []
         self.drifted = set()
 
     def me(self):
@@ -39,8 +42,14 @@ class FakeAgent:
             self.drifted.discard(partner)
         return "stale" if partner in self.drifted else "k-" + partner
 
+    opened = []
+
+    def _open(self, content, iv, key):
+        self.opened.append(content)
+        return self._decrypt(content, key)
+
     @staticmethod
-    def _open(content, iv, key):
+    def _decrypt(content, key):
         if key == "stale":
             return None, "undecryptable"
         return content.removeprefix("enc:"), None
@@ -78,9 +87,14 @@ def env(tmp_path, monkeypatch):
     (tmp_path / "cfg" / "instances").mkdir(parents=True)
     (tmp_path / "cfg" / "instances" / "imp.json").write_text(json.dumps(
         {"cwd": str(tmp_path), "babelr": {"member": "imp", "from": ["jaryk"], "max_per_hour": 2}}))
+    monkeypatch.setenv("HOUSE_RESPONDERS", str(tmp_path / "responders.json"))
     fake = tmp_path / "fake.py"
     fake.write_text(FAKE)
     return [sys.executable, str(fake)]
+
+
+def responders(tmp_path, claims):
+    (tmp_path / "responders.json").write_text(json.dumps({"claims": claims}))
 
 
 async def setup(cmd, agent, seen=None):
@@ -224,3 +238,81 @@ def test_the_log_never_keeps_dm_text(env):
     from pandemonium import wire
     text = (wire.state_dir() / "pandemoniumd.log.jsonl").read_text()
     assert "secret-sentence" not in text and "bus_wake" in text and "bus_held" in text
+
+
+def test_a_dm_from_cass_is_never_decrypted_held_with_text_broadcast_or_logged(env, tmp_path):
+    """Her words reach no client through the bus, whatever the claims say, even with her on the allowlist."""
+    (tmp_path / "cfg" / "instances" / "imp.json").write_text(json.dumps(
+        {"cwd": str(tmp_path), "babelr": {"member": "imp", "from": ["jaryk", "cass"]}}))
+    responders(tmp_path, [{"account": "imp", "from": "cass", "owner": "pandemoniumd"}])
+
+    async def go():
+        a = FakeAgent([dm("d4", CASS)])
+        sup, link, ws = await setup(env, a)
+        watch = asyncio.Queue()
+        sup.watchers.add(watch)
+        try:
+            await link.handle(ws, event(msg("d4", CASS, "her-private-words", "2026-12-13T02:00:00Z")))
+            await asyncio.sleep(0.1)
+            assert a.opened == [] and a.sent == [] and "imp" not in sup.instances
+            assert sup.held == [{"name": "imp", "sender": "cass", "why": "pandemoniumd (private: not read by the bus)",
+                                 "private": True, "at": sup.held[0]["at"]}]
+            seen = []
+            while not watch.empty():
+                seen.append(json.dumps(watch.get_nowait()))
+            assert seen and not any("her-private-words" in x or "d4" in x for x in seen)
+        finally:
+            await teardown(sup)
+    asyncio.run(go())
+    from pandemonium import wire
+    log = (wire.state_dir() / "pandemoniumd.log.jsonl").read_text()
+    assert "her-private-words" not in log and "d4" not in log
+
+
+def test_a_claimed_channel_is_held_undecrypted_and_a_dead_owner_is_named(env, tmp_path, monkeypatch):
+    from pandemonium import owners
+    responders(tmp_path, [{"account": "imp", "from": "jaryk", "owner": "queue-dm", "unit": "queue-dm.service"},
+                          {"account": "imp", "from": "@agents", "owner": "house-presence", "unit": "hp.service"}])
+    monkeypatch.setattr(owners, "unit_up", lambda u, now=None: u != "hp.service")
+
+    async def go():
+        a = FakeAgent([dm("d1", KOHL), dm("d5", ERIS)])
+        sup, link, ws = await setup(env, a)
+        try:
+            await link.handle(ws, event(msg("d1", KOHL, "kohl-words", "2026-12-13T02:00:00Z")))
+            await link.handle(ws, event(msg("d5", ERIS, "eris-words", "2026-12-13T02:00:01Z")))
+            assert a.opened == [] and a.sent == []
+            assert [h["why"] for h in sup.held] == ["owned by queue-dm", "owned by house-presence (owner is DOWN)"]
+            assert all("text" not in h for h in sup.held)
+        finally:
+            await teardown(sup)
+    asyncio.run(go())
+
+
+def test_cutover_is_one_line_in_the_file(env, tmp_path):
+    responders(tmp_path, [{"account": "imp", "from": "jaryk", "owner": "pandemoniumd"}])
+
+    async def go():
+        a = FakeAgent([dm("d1", KOHL)])
+        sup, link, ws = await setup(env, a)
+        try:
+            await link.handle(ws, event(msg("d1", KOHL, "now you", "2026-12-13T02:00:00Z")))
+            assert await settle(sup, lambda: a.sent)
+        finally:
+            await teardown(sup)
+    asyncio.run(go())
+
+
+def test_held_dms_are_never_decrypted_even_when_off_or_off_list(env):
+    async def go():
+        a = FakeAgent([dm("d1", KOHL), dm("d2", ROBO)])
+        sup, link, ws = await setup(env, a)
+        try:
+            bus.set_off("imp", True)
+            await link.handle(ws, event(msg("d1", KOHL, "while off", "2026-12-13T02:00:00Z")))
+            bus.set_off("imp", False)
+            await link.handle(ws, event(msg("d2", ROBO, "not listed", "2026-12-13T02:00:01Z")))
+            assert a.opened == [] and len(sup.held) == 2 and all("text" not in h for h in sup.held)
+        finally:
+            await teardown(sup)
+    asyncio.run(go())

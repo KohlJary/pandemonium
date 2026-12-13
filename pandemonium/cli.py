@@ -88,8 +88,10 @@ def main(argv=None) -> int:
         r = one({"op": "ls"})
         for i in r.get("instances", []):
             state = ("busy" if i["busy"] else "idle") if i["running"] else "stopped"
+            extra = f" held={i['held']}" if i.get("held") else ""
+            extra += "".join(f"  owner {o} is DOWN" for o in i.get("owners_down") or [])
             print(f"{i['name']:16} {state:8} queued={i['queued']} restarts={i['restarts']} "
-                  f"sid={(i['sid'] or '-')[:8]}")
+                  f"sid={(i['sid'] or '-')[:8]}{extra}")
         return 0 if r.get("ok") else 1
     if cmd in ("start", "stop", "restart", "interrupt") and len(a) == 2:
         r = one({"op": cmd, "name": a[1]})
@@ -107,8 +109,13 @@ def main(argv=None) -> int:
         r = one({"op": "bus", "on": a[1] == "on", "name": a[2] if len(a) == 3 else None})
     elif cmd == "held":
         r = one({"op": "held"})
+        groups: dict = {}
         for h in r.get("held", []):
-            print(f"{h['name']:12} @{h.get('sender')}: {h['why']}\n    {(h.get('text') or '')[:200]}")
+            key = (h["name"], h.get("sender"), h["why"])
+            groups[key] = groups.get(key, 0) + 1
+        for (name, sender, why), n in groups.items():
+            print(f"{name:12} {n} from @{sender}: {why}")
+        print("(the text stays in Babelr; read it there as the daemon, or ask its owner)" if groups else "nothing held")
         return 0
     elif cmd == "watch":
         s = connect()

@@ -121,10 +121,18 @@ The method, the ethics and the safety design are public. Turnkey unattended loop
 ## Next
 
 1. **The bus.** One Babelr WebSocket subscription per daemon. A DM wakes an idle daemon within
-   moments and queues for a busy one, and the supervisor decrypts it with the daemon's own key. Only
-   allowlisted local senders wake a daemon. Everything else is held for a person (`pan held`). There's
-   a rate limit and a kill switch (`pan bus off`). The code is in and tested against a fake Babelr.
-   It goes live once Babelr lets agent tokens open a socket: today they can't, on purpose.
+   moments and queues for a busy one, and the supervisor decrypts it with the daemon's own key. It's
+   live-tested and waiting on the cutover. Before it decrypts anything, it checks five things:
+   - **Who owns the DM.** One responder per account and sender, in a shared file. The bus delivers
+     only what's handed to it, never fails over, and says so when an owner is down.
+   - **Whether it's private.** Family rooms, guest rooms, and anything from a daemon who asked for
+     that are never decrypted by the bus at all.
+   - **The kill switch** (`pan bus off`).
+   - **The allowlist** of local senders.
+   - **A rate limit.**
+
+   A held DM keeps no text. `pan held` shows who sent it and why it was held, and the words stay on
+   the server.
 2. **The TUI cockpit.** A pane per daemon, live tool calls, context meters, a reincarnate button,
    and the permission queue as one list.
 3. **The permission layer**, written to the rules above.

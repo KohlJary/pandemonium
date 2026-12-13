@@ -29,7 +29,7 @@ import sys
 import time
 import uuid
 
-from . import bus, registry, wire
+from . import bus, owners, registry, wire
 
 PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
@@ -141,7 +141,7 @@ class Supervisor:
         self.perms: dict = {}  # pid -> {"name", "tool", "input", "id", "at", "timer"}
         self.waiters: dict = {}  # ask id -> future, for asks the supervisor makes itself (the bus)
         self.links: dict = {}  # name -> bus.Link
-        self.held: list = []  # DMs the bus didn't deliver, for a person to see (memory only, never logged)
+        self.held: list = []  # DMs the bus didn't deliver: who, which daemon, why. Never their text.
 
     def worker_cmd(self, name: str) -> list:
         return (self._worker_cmd or [sys.executable, "-m", "pandemonium.instance"]) + [name]
@@ -216,25 +216,39 @@ class Supervisor:
                 break
             await asyncio.sleep(0.05)
 
-    def hold(self, name: str, m: dict, why: str) -> None:
-        self.held.append({"name": name, "sender": m.get("sender"), "dm": m.get("dm"), "text": m.get("text"),
-                          "why": why, "at": time.time()})
+    def hold(self, name: str, m: dict, why: str, private: bool = False) -> None:
+        """Note a DM the bus didn't deliver. No text, ever: it stays on the server, where its owner reads it.
+        A private one (family room, guest room, anything from @cass) keeps only the sender and the room."""
+        entry = {"name": name, "sender": m.get("sender"), "why": why, "private": private, "at": time.time()}
+        if not private:
+            entry["dm"] = m.get("dm")
+        self.held.append(entry)
         del self.held[:-200]
-        log(name, op="bus_held", dm=m.get("dm"), sender=m.get("sender"), why=why)
-        self.broadcast({"ev": "bus_held", "name": name, "sender": m.get("sender"), "dm": m.get("dm"),
-                        "text": m.get("text"), "why": why})
+        log(name, op="bus_held", sender=m.get("sender"), why=why, **({} if private else {"dm": m.get("dm")}))
+        self.broadcast({"ev": "bus_held", **{k: v for k, v in entry.items() if k != "at"}})
 
     async def bus_deliver(self, link, m: dict) -> None:
         """A DM landed for link.name. Wake the daemon, or hold the DM for a person, and say which."""
         name = link.name
-        if m.get("error"):
-            return self.hold(name, m, f"can't read it ({m['error']})")
+        author = m.get("author") or {}
+        local = link.local(author)
+        claim = owners.claim_for(link.pol["member"], author, local)
+        if owners.private(claim, author, local):
+            room = (claim or {}).get("owner") or "private"
+            return self.hold(name, m, f"{room} (private: not read by the bus)", private=True)
+        if claim and claim["owner"] != owners.PANDEMONIUM:
+            up = owners.unit_up(claim.get("unit"))
+            return self.hold(name, m, f"owned by {claim['owner']}" + (" (owner is DOWN)" if up is False else ""))
         if bus.is_off(name):
             return self.hold(name, m, "the bus is off for this daemon")
         if not link.allowed(m.get("author") or {}):
             return self.hold(name, m, "the sender isn't on this daemon's allowlist")
         if not link.under_limit():
             return self.hold(name, m, f"over {link.pol['max_per_hour']} wakes this hour")
+        text, err = await asyncio.to_thread(link.open, m["dm"], m.get("message") or {})
+        if err:
+            return self.hold(name, m, f"can't read it ({err})")
+        m = {**m, "text": text}
         link.recent.append(time.time())
         inst = self.get(name)
         await self.ensure(inst)
@@ -308,6 +322,12 @@ class Supervisor:
                 out.append(self.instances[n].info() if n in self.instances else
                            {"name": n, "running": False, "busy": None, "queued": 0,
                             "sid": registry.state(n).get("sid"), "restarts": 0})
+            for i in out:
+                i["held"] = sum(1 for h in self.held if h["name"] == i["name"])
+                link = self.links.get(i["name"])
+                acct = link.pol["member"] if link else None
+                i["owners_down"] = sorted({c["owner"] for c in owners.claims() if c["account"] == acct
+                                           and owners.unit_up(c.get("unit")) is False}) if acct else []
             say({"ok": True, "instances": out})
         elif op in ("start", "stop", "restart"):
             inst = self.get(str(req.get("name")))

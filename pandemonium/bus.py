@@ -8,7 +8,10 @@ One link per instance whose file has a "babelr" block:
              "reply": true,               post the daemon's reply back into the DM (default true)
              "max_per_hour": 20}          wakes per hour; past that, DMs are held for a person (default 20)
 
-The supervisor holds the keys and decrypts each DM straight from the event (ECDH P-256 + AES-GCM, the
+Before anything is decrypted, the supervisor checks who owns the DM (owners.py, the shared responders file),
+whether it's private (the family room, guest rooms, anything from @cass), the kill switch, the allowlist and
+the rate limit. A held DM is never decrypted, and no client ever sees its text. The supervisor holds the keys
+and decrypts a DM it delivers straight from the event (ECDH P-256 + AES-GCM, the
 babelr_agent client). On a failed tag it refetches the partner's key once, which is the usual drift.
 
 The rules from the autonomy spec, applied because a DM makes a daemon act without a person at a terminal:
@@ -139,9 +142,10 @@ class Link:
         if message.get("published", "") <= self.seen.get(dm_id, ""):
             return
         self.mark(dm_id, message.get("published", ""))
-        text, err = await asyncio.to_thread(self.open, dm_id, message)
+        # Not decrypted here: the supervisor decides first (owner, privacy, kill switch, allowlist, limit) and
+        # decrypts only a DM it is about to deliver.
         await self.deliver(self, {"dm": dm_id, "partner": self.dms[dm_id], "sender": author.get("preferredUsername"),
-                                  "author": author, "text": text, "error": err, "id": message.get("id")})
+                                  "author": author, "message": message, "id": message.get("id")})
 
     async def sync(self, ws) -> None:
         """After every connect: subscribe to every DM, then catch up on what landed while away."""
