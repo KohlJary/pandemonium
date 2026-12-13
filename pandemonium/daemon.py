@@ -136,7 +136,7 @@ class Instance:
             began = time.time()
             self.proc = await asyncio.create_subprocess_exec(
                 *self.sup.worker_cmd(self.name), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, limit=wire.LIMIT, env=self.sup.worker_env())
+                stderr=asyncio.subprocess.DEVNULL, limit=wire.LIMIT, env={**self.sup.worker_env(), "PANDEMONIUM_INSTANCE": self.name})
             log(self.name, op="spawn", pid=self.proc.pid)
             await self._read(self.proc)
             code = await self.proc.wait()

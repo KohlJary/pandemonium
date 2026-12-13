@@ -8,6 +8,8 @@
   pan interrupt NAME
   pan reincarnate NAME       next ask starts a fresh session seeded with this one's page table
   pan pages NAME             the instance's context map
+  pan policy NAME [locked|safe|nobrakes|default]   show NAME's policy and the presets, or install one
+                             (default removes the file: safe)
   pan perms                  tool calls waiting on a person, from any instance
   pan allow PID | pan deny PID [why]
   pan watch                  every event, as JSON lines
@@ -82,6 +84,43 @@ def ask(name: str, text: str, out=sys.stdout, interactive=None, here: str | None
     return 1
 
 
+PRESETS = ("locked", "safe", "nobrakes", "default")
+
+
+def policy_cmd(name: str, preset: str | None) -> int:
+    """Show or install a policy. Installing is a person's hand: refused from inside an instance (and the
+    permission layer refuses `pan policy` as self-reach before it ever runs)."""
+    import os
+    from importlib import resources
+    from . import policy, registry
+    if name not in registry.names():
+        print(f"pan: no instance named {name!r}", file=sys.stderr)
+        return 1
+    path = policy.path() / f"{name}.json"
+    if preset is None:
+        print(f"{name}: {policy.preset_name(name)}" + (f"  ({path})" if path.exists() else ""))
+        print("\npresets (pan policy NAME PRESET):")
+        for p, line in policy.PRESETS.items():
+            print(f"  {p:9} {line}")
+        return 0
+    if preset not in PRESETS:
+        print(f"pan: preset is one of {', '.join(PRESETS)}", file=sys.stderr)
+        return 2
+    if os.environ.get("PANDEMONIUM_INSTANCE"):
+        print("pan: refused: a policy is installed by a person, not from inside an instance", file=sys.stderr)
+        return 1
+    if preset == "default":
+        if path.exists():
+            path.unlink()
+        print(f"{name}: safe (the default; no policy file)")
+        return 0
+    text = resources.files("pandemonium").joinpath("presets", f"{preset}.json").read_text()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    print(f"{name}: {preset} installed at {path}. It applies on its next tool call.")
+    return 0
+
+
 def main(argv=None) -> int:
     a = sys.argv[1:] if argv is None else argv
     if not a or a[0] == "cockpit":
@@ -95,12 +134,16 @@ def main(argv=None) -> int:
         r = one({"op": "ls"})
         for i in r.get("instances", []):
             state = ("busy" if i["busy"] else "idle") if i["running"] else "stopped"
+            from . import policy
             extra = f" [{i['tier']}]" if i.get("tier") else ""
+            extra += f" policy={policy.preset_name(i['name'])}"
             extra += f" held={i['held']}" if i.get("held") else ""
             extra += "".join(f"  owner {o} is DOWN" for o in i.get("owners_down") or [])
             print(f"{i['name']:16} {state:8} queued={i['queued']} restarts={i['restarts']} "
                   f"sid={(i['sid'] or '-')[:8]}{extra}")
         return 0 if r.get("ok") else 1
+    if cmd == "policy" and len(a) in (2, 3):
+        return policy_cmd(a[1], a[2] if len(a) == 3 else None)
     if cmd == "pages" and len(a) == 2:
         r = one({"op": "pages", "name": a[1]})
         print(r.get("pages") if r.get("ok") else f"pan: {r.get('error')}")

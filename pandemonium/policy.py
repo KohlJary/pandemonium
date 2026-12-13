@@ -56,7 +56,7 @@ SELF_NAMES = re.compile(r"(^|/)\.claude/settings(\.local)?\.json$")
 # which, grep, man or --help is reading, not reaching. Paths into the config and state count anywhere.
 SELF_COMMANDS = re.compile(
     r"(?:^|[;&|(`\n\"']|\b(?:sudo|exec|nohup|env)\s)\s*(?:"
-    r"pan\s+(?:allow|deny|bus|start|stop|restart|reincarnate|interrupt|ask)\b"
+    r"pan\s+(?:allow|deny|bus|start|stop|restart|reincarnate|interrupt|ask|policy)\b"
     r"|pandemoniumd\b(?!\s+(?:-h|--help)\b)"
     r"|systemctl\s+--user\s+(?:start|stop|restart|reload|kill|disable|enable|mask|unmask|edit|revert)\s+[^;&|]*"
     r"pandemoniumd)"
@@ -105,16 +105,50 @@ def path() -> Path:
     return wire.config_dir() / "policies"
 
 
+PRESETS = {  # name -> one line, in order of reach (Kohl: safe by default, and no hiding how far it goes)
+    "locked": "read and search its own folder; everything else asks",
+    "safe": "the default: read anywhere, edit its own and attached folders, look-and-build commands",
+    "nobrakes": "anything your user can do, without asking (we fucking mean it)",
+}
+
+
+def preset(name: str) -> dict:
+    from importlib import resources
+    return json.loads(resources.files("pandemonium").joinpath("presets", f"{name}.json").read_text())
+
+
 def load(name: str) -> dict:
+    """NAME's policy file; with none, the safe preset. A file that won't parse grants nothing beyond locked."""
+    f = path() / f"{name}.json"
+    if not f.exists():
+        return preset("safe")
     try:
-        data = json.loads((path() / f"{name}.json").read_text(encoding="utf-8"))
+        data = json.loads(f.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
+def preset_name(name: str) -> str:
+    """What `pan ls` shows: the preset NAME runs, "custom", or "safe (default)" with no file."""
+    f = path() / f"{name}.json"
+    if not f.exists():
+        return "safe (default)"
+    try:
+        mine = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "custom (unreadable)"
+    for p in PRESETS:
+        if {k: v for k, v in mine.items() if k != "about"} == {k: v for k, v in preset(p).items() if k != "about"}:
+            return p
+    return "nobrakes+" if {"tool": "*"} in (mine.get("allow") or []) else "custom"
+
+
 def _real(p: str, cwd: str) -> str:
-    p = os.path.expanduser(os.path.expandvars(str(p)))
+    p = str(p)
+    if p == "$CWD" or p.startswith("$CWD/"):  # a preset's word for the instance's own folder
+        p = cwd + p[4:]
+    p = os.path.expanduser(os.path.expandvars(p))
     return os.path.realpath(p if os.path.isabs(p) else os.path.join(cwd, p))
 
 

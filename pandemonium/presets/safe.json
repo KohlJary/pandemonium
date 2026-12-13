@@ -1,0 +1,90 @@
+{
+ "about": "Safe (the default): read and search anywhere, edit in its own folder and any folder you attach, run look-and-build commands. Everything else asks you. What we'd hand a stranger; not what we run.",
+ "allow": [
+  {
+   "tool": "Read"
+  },
+  {
+   "tool": "Grep"
+  },
+  {
+   "tool": "Glob"
+  },
+  {
+   "tool": "LS"
+  },
+  {
+   "tool": "Edit",
+   "under": [
+    "$CWD"
+   ]
+  },
+  {
+   "tool": "MultiEdit",
+   "under": [
+    "$CWD"
+   ]
+  },
+  {
+   "tool": "Write",
+   "under": [
+    "$CWD"
+   ]
+  },
+  {
+   "tool": "NotebookEdit",
+   "under": [
+    "$CWD"
+   ]
+  },
+  {
+   "tool": "TodoWrite"
+  },
+  {
+   "tool": "Bash",
+   "prefix": [
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git branch",
+    "git add",
+    "git commit",
+    "git restore --staged",
+    "ls",
+    "pwd",
+    "rg",
+    "grep",
+    "wc",
+    "cat",
+    "head",
+    "tail",
+    "tree",
+    "which",
+    "file",
+    "du",
+    "df",
+    "pytest",
+    "python -m pytest",
+    "python3 -m pytest",
+    "uv run pytest",
+    "npm test",
+    "npm run",
+    "pnpm test",
+    "pnpm run",
+    "yarn test",
+    "yarn run",
+    "npx vitest",
+    "npx tsc",
+    "cargo test",
+    "cargo build",
+    "cargo check",
+    "go test",
+    "go build",
+    "go vet",
+    "make test",
+    "make check"
+   ]
+  }
+ ]
+}

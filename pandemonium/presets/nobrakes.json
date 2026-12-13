@@ -1,0 +1,2 @@
+{"about": "No brakes. We fucking mean it: this daemon does anything your user can, without asking. Self-reach, walls, other daemons' data and your name going out still stop it (they're in code). Have backups you've restored from.",
+ "allow": [{"tool": "*"}]}

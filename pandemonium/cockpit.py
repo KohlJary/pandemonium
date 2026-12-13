@@ -58,6 +58,12 @@ Esc leaves the ask box (Esc again returns). Then:
 Select text in the stream with the mouse; Ctrl+C copies it. (Shift+drag uses your terminal's own
 selection instead.)
 
+How far a familiar can go (pan policy NAME PRESET; shown in the instance list):
+  locked    read and search its own folder; everything else asks
+  safe      the default: read anywhere, edit its own and attached folders, look-and-build commands
+  nobrakes  anything your user can do, without asking. We fucking mean it.
+Self-reach, the eval wall, other daemons' data and your name going out stop every preset.
+
 Same things from a shell: pan ls · pan ask NAME "..." · pan perms · pan allow ID"""
 
 
@@ -177,6 +183,7 @@ def make_app(here: str | None = None):
                 return
             for i in r.get("instances", []):
                 state = "busy" if i.get("busy") else ("idle" if i.get("running") else "stop")
+                state += f" {policy.preset_name(i['name']).split(' ')[0]}"
                 extra = f" held {i['held']}" if i.get("held") else ""
                 extra += " DOWN" if i.get("owners_down") else ""
                 item = ListItem(Label(f"{i['name']:12} {state}{extra}"))

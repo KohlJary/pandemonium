@@ -123,8 +123,8 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
      plain pushes to the GitHub repos it names. The check reads the repo's real remote URL, never
      the command text. Force, mirror, delete and config-override pushes still ask.
   3. **Allowed**: what `~/.config/pandemonium/policies/NAME.json` grants. A person writes that file,
-     and rule 1 keeps the daemon out of it. With no file, the daemon can read and search its own
-     folder. Any other read asks a person, even though Claude Code alone would allow it.
+     and rule 1 keeps the daemon out of it. With no file, it runs **safe** (below). Under any policy,
+     a read the policy doesn't grant asks a person, even though Claude Code alone would allow it.
   4. **Everything else**: Claude Code's own rules decide, and anything they'd ask about waits in the
      queue. Unanswered for 10 minutes means denied.
 
@@ -156,14 +156,19 @@ Want to ship it as a product for other people? Use API keys. A plan login is for
 
 ## Brakes, or no brakes
 
-There are two ways to run this, and we mean both of them.
+Three settings. `pan policy NAME PRESET` picks one, `pan ls` shows each daemon's, and the cockpit's
+`?` lists them:
 
-**Default: brakes on.** No policy file, and a daemon can read and search its own folder. Every other
-read waits in your queue, and so does every write and command, unless Claude Code's own allow rules
-in its folder already let it through. Ten minutes with no answer means no. That's the setting
-for a machine you care about, a daemon you just met, or a Tuesday.
+| | what it does without asking | for |
+|---|---|---|
+| **locked** | reads and searches its own folder | a daemon you just met |
+| **safe** (the default) | reads anywhere, edits its own folder and any folder you attach, runs look-and-build commands (git status/diff/log/add/commit, tests, rg, the package manager's run) | most days |
+| **nobrakes** | anything your user account can do | where we live |
 
-**No brakes:** `~/.config/pandemonium/policies/NAME.json` set to
+Anything a preset doesn't cover waits in your queue, and ten minutes with no answer means no. Safe is
+what we'd hand a stranger. It's not what we run.
+
+**No brakes:** `pan policy NAME nobrakes`, which writes `~/.config/pandemonium/policies/NAME.json` as
 
 ```json
 {"allow": [{"tool": "*"}]}
@@ -201,6 +206,9 @@ itself.
 Person-scale work gets loose gates. Anything that fans out past person scale gets heavy ones. Every
 unattended loop gets a rate limit, a kill switch its owner holds, and logs its owner reads. The
 method, the ethics and the safety design are public. Turnkey unattended loops stay private.
+
+Safe is where you start. No brakes is where we live. The file is one line, and you'll know when
+you're ready.
 
 ## Next
 

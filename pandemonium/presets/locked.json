@@ -1,0 +1,3 @@
+{"about": "Locked: read and search the daemon's own folder; everything else asks you.",
+ "allow": [{"tool": "Read", "under": ["$CWD"]}, {"tool": "Grep", "under": ["$CWD"]},
+           {"tool": "Glob", "under": ["$CWD"]}, {"tool": "LS", "under": ["$CWD"]}]}
