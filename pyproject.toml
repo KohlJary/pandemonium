@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 packages = ["pandemonium"]
 
 [tool.setuptools.package-data]
-pandemonium = ["presets/*.json"]
+pandemonium = ["presets/*.json", "turn-trace-1.schema.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["tests"]

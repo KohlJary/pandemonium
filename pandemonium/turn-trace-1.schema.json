@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "house.turn-trace/1",
+  "title": "Turn trace",
+  "description": "One turn of a resident, in the shape the house shares: what went into its context, its steps (text, tool calls and what came back), how it ended, and its tokens. daemon-core (cass-vessel backend/turn_trace.py) and Pandemonium (pandemonium/trace.py) both write it; a byte-identical copy of this file lives in each repo, pinned by sha256 in each one's tests. Fields a source can't report are null or absent, never guessed.",
+  "type": "object",
+  "required": ["schema", "source", "agent", "turn", "kind", "context", "steps", "end", "tokens"],
+  "properties": {
+    "schema": {"const": "house.turn-trace/1"},
+    "source": {"enum": ["daemon-core", "pandemonium"]},
+    "agent": {"type": "string", "description": "The resident: a daemon's id or a familiar's name."},
+    "turn": {"type": "string", "description": "This turn's id: a session id, or an ask id."},
+    "session": {"type": ["string", "null"], "description": "The longer-lived session the turn belongs to, if any (a Claude Code session id)."},
+    "kind": {"type": "string", "description": "session, conversation, ask, ..."},
+    "trigger": {"type": ["string", "null"], "description": "What started it, in the source's words."},
+    "started_at": {"type": ["string", "null"]},
+    "ended_at": {"type": ["string", "null"]},
+    "model": {"type": ["string", "null"]},
+    "input": {
+      "type": ["object", "null"],
+      "description": "What it was asked, when there was an ask.",
+      "properties": {
+        "text": {"type": ["string", "null"]},
+        "hash": {"type": ["string", "null"]},
+        "chars": {"type": ["integer", "null"]}
+      }
+    },
+    "context": {
+      "type": "object",
+      "description": "What went in before the first step.",
+      "required": ["sections"],
+      "properties": {
+        "sections": {"type": "array", "items": {"$ref": "#/$defs/section"}},
+        "cut": {"type": "array", "items": {"type": "string"}, "description": "Sections left out for budget."},
+        "total_tokens": {"type": ["integer", "null"]},
+        "window_tokens": {"type": ["integer", "null"]}
+      }
+    },
+    "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+    "end": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["completed", "max_turns", "interrupted", "error"]},
+        "reason": {"type": ["string", "null"]},
+        "error": {"type": ["string", "null"]},
+        "reply": {"type": ["string", "null"], "description": "Its last words, or its summary when it wrote one."}
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "input": {"type": ["integer", "null"]},
+        "output": {"type": ["integer", "null"]},
+        "cache_read": {"type": ["integer", "null"]},
+        "cache_write": {"type": ["integer", "null"]}
+      }
+    }
+  },
+  "$defs": {
+    "section": {
+      "type": "object",
+      "required": ["section"],
+      "properties": {
+        "section": {"type": "string"},
+        "group": {"type": ["string", "null"]},
+        "hash": {"type": ["string", "null"], "description": "sha256 prefix (16 hex) of the section's text."},
+        "chars": {"type": ["integer", "null"]},
+        "tokens": {"type": ["integer", "null"]},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}
+      }
+    },
+    "item": {
+      "type": "object",
+      "description": "One thing pulled into a section: a memory, a self-model item, a felt state, a file. Ids and hashes; text only where the resident has said an auditor may see it.",
+      "required": ["source"],
+      "properties": {
+        "source": {"type": "string"},
+        "id": {"type": "string"},
+        "hash": {"type": "string"},
+        "chars": {"type": "integer"}
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["n", "text", "tool_calls"],
+      "properties": {
+        "n": {"type": "integer"},
+        "at": {"type": ["string", "null"]},
+        "text": {"type": "string"},
+        "tool_calls": {"type": "array", "items": {"$ref": "#/$defs/tool_call"}},
+        "tool_results": {"type": ["array", "null"], "items": {"$ref": "#/$defs/tool_result"},
+                         "description": "null when the source doesn't report results."},
+        "tokens": {
+          "type": ["object", "null"],
+          "properties": {"input": {"type": ["integer", "null"]}, "output": {"type": ["integer", "null"]}}
+        }
+      }
+    },
+    "tool_call": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "name": {"type": "string"},
+        "input": {"description": "The input as given, or a one-line brief of it (a string)."}
+      }
+    },
+    "tool_result": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string"},
+        "result": {},
+        "error": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

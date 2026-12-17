@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import bus, owners, pickup, registry, wire
+from . import bus, owners, pickup, registry, trace, wire
 
 PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
@@ -325,6 +325,8 @@ class Instance:
         self.context: dict = {}  # the latest base breakdown from the worker (names, paths, tokens)
         self.sid = registry.state(name).get("sid")
         self.task: asyncio.Task | None = None
+        self.asked: dict = {}  # ask id -> its text, until the ask starts (for its turn trace)
+        self.tracing: trace.Builder | None = None
 
     async def start(self) -> None:
         self.want = True
@@ -352,6 +354,8 @@ class Instance:
             log(self.name, op="spawn", pid=self.proc.pid)
             await self._read(self.proc)
             code = await self.proc.wait()
+            self._flush_trace()
+            self.asked.clear()
             self.sup.fail_open(self.name, f"the instance exited ({code})")
             self.busy, self.queued = None, 0
             if not self.want:
@@ -372,6 +376,7 @@ class Instance:
                 continue
             ev["name"] = self.name
             kind = ev.get("ev")
+            self._trace(ev)
             if kind == "context":
                 self.context = ev.get("context") or {}
                 continue  # metadata for the map; not logged or broadcast
@@ -394,6 +399,47 @@ class Instance:
                 chars=len(ev.get("reply") or ev.get("text") or "") or None, left=ev.get("left"))
             self.sup.broadcast(ev)
 
+    def _model(self) -> str | None:
+        try:
+            return registry.load(self.name).get("model")
+        except Exception:
+            return None
+
+    def _trace(self, ev: dict) -> None:
+        """Fold the stream into the current ask's house turn trace (trace.py). Never fails the stream."""
+        try:
+            kind, b = ev.get("ev"), self.tracing
+            if kind == "started":
+                self._flush_trace()
+                aid = ev.get("id") or "?"
+                self.tracing = trace.Builder(self.name, aid, self.asked.pop(aid, None), session=self.sid,
+                                             model=self._model())
+            elif b is None:
+                return
+            elif kind in ("text", "tool", "reincarnated"):
+                b.feed(ev)
+            elif kind in ("done", "error") and ev.get("id") == b.t["turn"]:
+                b.end(ev)
+                if kind == "error":  # no context follows an error
+                    self._flush_trace()
+            elif kind == "context" and b.ended:
+                self._flush_trace(ev.get("context") or {})
+        except Exception as e:
+            log(self.name, op="trace_error", error=type(e).__name__)
+
+    def _flush_trace(self, context: dict | None = None) -> None:
+        b, self.tracing = self.tracing, None
+        if b is None:
+            return
+        try:
+            if not b.ended:
+                b.end({"ev": "error", "error": "the instance exited mid-ask"})
+            t = b.finish(context)
+            trace.save(t)
+            self.sup.broadcast({"ev": "trace", "name": self.name, "id": t["turn"], "trace": t})
+        except Exception as e:
+            log(self.name, op="trace_error", error=type(e).__name__)
+
     def send(self, msg: dict) -> bool:
         if not self.proc or self.proc.returncode is not None or not self.proc.stdin:
             return False
@@ -404,6 +450,7 @@ class Instance:
         aid = uuid.uuid4().hex[:12]
         if not self.send({"op": "ask", "id": aid, "text": text, **({"here": here} if here else {})}):
             return None
+        self.asked[aid] = text
         self.queued += 1
         return aid
 
