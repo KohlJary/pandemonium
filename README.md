@@ -132,6 +132,16 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
   Unix user per daemon. Live-tested: a probe's write into the config was refused, and its
   `git push` waited in the queue as "outward: a push".
 - **Reincarnation**, live-tested on Haiku and Opus.
+- **Residents: daemon-core daemons in the cockpit, watch-only.** A file at
+  `~/.config/pandemonium/residents/NAME.json` (`url` of its vessel, `token_file` holding its record
+  token, mode 0600 or it's refused, and `viewer`: `operator` or `auditor:<name>`) makes pandemoniumd
+  follow that daemon's sessions as they happen, from the vessel's `/record/traces/live`. They show
+  down the left and stream in the middle like a familiar's: reasoning, tool calls, what came back,
+  how it ended. The daemon's own rules decide what that reader sees, and the vessel applies them
+  before anything leaves it; a withheld part shows its size and the daemon's reason ("withheld: 812
+  chars · redacted by the daemon's policy: private"). Nobody asks a resident anything, starts it or
+  stops it from here: its vessel runs it. Nothing is stored and the token never reaches a client.
+  Following starts from now. Tested against the vessel's real route on a synthetic daemon.
 
 ```
 pip install -e .              # Python 3.10+, a logged-in Claude Code, and Daedalus for the pages

@@ -134,6 +134,12 @@ def main(argv=None) -> int:
     if cmd == "ls":
         r = one({"op": "ls"})
         for i in r.get("instances", []):
+            if i.get("resident"):
+                state = ("busy" if i["busy"] else "watching") if i["running"] else "not following"
+                note = "" if i.get("open") is not False else "  traces not open to this reader"
+                note += f"  ({i['why']})" if i.get("why") and not i["running"] else ""
+                print(f"{i['name']:16} {state:8} [resident, watch-only] viewer={i.get('viewer')}{note}")
+                continue
             state = ("busy" if i["busy"] else "idle") if i["running"] else "stopped"
             from . import policy
             extra = f" [{i['tier']}]" if i.get("tier") else ""

@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import bus, owners, pickup, registry, trace, wire
+from . import bus, owners, pickup, registry, residents, trace, wire
 
 PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
@@ -472,6 +472,7 @@ class Supervisor:
         self.held: list = []  # DMs the bus didn't deliver: who, which daemon, why. Never their text.
         self.pickups: dict = {}  # name -> pickup.Pickup, for instances that take approved Plans work
         self.last_active: dict = {}  # name -> when it last did anything (pickup waits for a quiet spell)
+        self.residents: dict = {}  # name -> residents.Follow: daemon-core daemons watched, never run, from here
 
 
     log = staticmethod(lambda name, **kw: log(name, **kw))
@@ -516,6 +517,8 @@ class Supervisor:
         return env
 
     def get(self, name: str) -> Instance:
+        if name in self.residents:
+            raise KeyError(f"{name} is a daemon-core resident: watch-only here (its own vessel runs it)")
         if name not in registry.names():
             raise KeyError(f"no instance named {name!r} (add {registry.instances_dir()}/{name}.json)")
         if name not in self.instances:
@@ -733,6 +736,7 @@ class Supervisor:
                 acct = link.pol["member"] if link else None
                 i["owners_down"] = sorted({c["owner"] for c in owners.claims() if c["account"] == acct
                                            and owners.unit_up(c.get("unit")) is False}) if acct else []
+            out += [f.info() for f in self.residents.values()]
             say({"ok": True, "instances": out})
         elif op in ("start", "stop", "restart"):
             inst = self.get(str(req.get("name")))
@@ -845,6 +849,20 @@ class Supervisor:
             say({"ok": False, "error": f"unknown op {op!r}"})
         return False
 
+    def follow_residents(self) -> None:
+        """Start following each daemon-core resident's live feed (residents.py). A name an instance already has
+        is skipped: one name, one daemon."""
+        taken = set(registry.names())
+        for n in residents.names():
+            if n in taken:
+                log(n, op="resident_skipped", why="an instance has this name")
+                continue
+            try:
+                self.residents[n] = residents.Follow(self, n, residents.load(n))
+                self.residents[n].start()
+            except (OSError, ValueError) as e:
+                log(n, op="resident_failed", error=str(e))
+
     async def serve(self, path=None) -> None:
         path = path or wire.socket_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -871,6 +889,7 @@ class Supervisor:
                     self.pickups[n].start()
             except (OSError, ValueError) as e:
                 log(n, op="autostart_failed", error=str(e))
+        self.follow_residents()
         log("pandemoniumd", op="up", socket=str(path))
         # Not serve_forever(): on cancel it waits for every client (3.12+), so an open `pan watch` or cockpit
         # would stall a restart until systemd killed us. Wait here, then hang up on the clients first.
@@ -896,6 +915,7 @@ async def run_until_signalled(sup: Supervisor) -> None:
     finally:
         await asyncio.gather(*(l.stop() for l in sup.links.values()), return_exceptions=True)
         await asyncio.gather(*(p.stop() for p in sup.pickups.values()), return_exceptions=True)
+        await asyncio.gather(*(r.stop() for r in sup.residents.values()), return_exceptions=True)
         await asyncio.gather(*(i.stop() for i in sup.instances.values()), return_exceptions=True)
         log("pandemoniumd", op="down")
 

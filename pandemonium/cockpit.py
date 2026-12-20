@@ -21,7 +21,7 @@ import json
 import socket
 from pathlib import Path
 
-from . import cli, wire
+from . import cli, residents, wire
 
 
 def short(p: str) -> str:
@@ -44,6 +44,8 @@ The stream (middle): what you asked, its tool calls as they happen, and its repl
 Waiting on you (top right): tool calls from every instance that need a person, with the reason.
   Nobody answers in 10 minutes and it's denied.
 Context map (bottom right): the selected instance's pages; loud ones stay pointers.
+Residents (marked "watch"): daemon-core daemons their own vessels run, followed live, watch-only.
+  You see as much of their sessions as their own rules allow; a withheld part says how big and why.
 
 Typing goes to the ask box. Enter sends, and wakes a stopped instance.
 Esc leaves the ask box (Esc again returns). Then:
@@ -183,6 +185,7 @@ def make_app(here: str | None = None):
             self.map_filter = "all"
             self.expanded: dict[str, set] = {}  # instance -> run handles left open, kept across rebuilds
             self.cursor: dict[str, str] = {}  # instance -> handle under the cursor
+            self.residents: set = set()  # daemon-core residents: watched, never asked or run from here
 
         def compose(self) -> ComposeResult:
             with Horizontal():
@@ -224,10 +227,16 @@ def make_app(here: str | None = None):
             if not r.get("ok"):
                 self.say("*", f"pandemoniumd: {r.get('error')}")
                 return
+            self.residents = {i["name"] for i in r.get("instances", []) if i.get("resident")}
             for i in r.get("instances", []):
-                state = "busy" if i.get("busy") else ("idle" if i.get("running") else "stop")
-                state += f" {policy.preset_name(i['name']).split(' ')[0]}"
-                extra = f" held {i['held']}" if i.get("held") else ""
+                if i.get("resident"):
+                    state = "busy" if i.get("busy") else ("watch" if i.get("running") else "off")
+                    state += " closed" if i.get("open") is False else ""
+                    extra = ""
+                else:
+                    state = "busy" if i.get("busy") else ("idle" if i.get("running") else "stop")
+                    state += f" {policy.preset_name(i['name']).split(' ')[0]}"
+                    extra = f" held {i['held']}" if i.get("held") else ""
                 extra += " DOWN" if i.get("owners_down") else ""
                 item = ListItem(Label(f"{i['name']:12} {state}{extra}"))
                 item.instance = i["name"]
@@ -265,20 +274,26 @@ def make_app(here: str | None = None):
             mid = self.query_one("#mid", Log)
             mid.clear()
             self.query_one("#center").border_title = f"{name} @ {short(here)}" if here else name
-            if not self.logs.get(name) and name not in self.histories:
+            if name in self.residents:
+                self.query_one("#center").border_title = f"{name} (resident, watch-only)"
+            if not self.logs.get(name) and name not in self.histories and name not in self.residents:
                 self.histories.add(name)
                 self.load_history(name)
             for line in self.logs.get(name, []):
                 self.write_mid(line)
             if not self.logs.get(name):
-                if self.running.get(name):
+                if name in self.residents:
+                    self.write_mid(f"{name} is a daemon-core resident: its own vessel runs it, and this pane shows its "
+                                   f"sessions as they happen, as much as its own rules let this reader see. "
+                                   f"Nothing is asked or run from here.")
+                elif self.running.get(name):
                     self.write_mid(f"{name} is running and idle. Type below and press Enter to ask it.")
                 else:
                     self.write_mid(f"{name} is stopped. Type below and press Enter to wake it (it resumes its last "
                               f"session), or press Esc then s to start it idle.")
             ask = self.query_one("#ask", AskBox)
-            ask.placeholder = f"ask {name} (Enter sends)"
-            ask.border_title = f"ask {name}"
+            ask.placeholder = (f"{name} is watch-only" if name in self.residents else f"ask {name} (Enter sends)")
+            ask.border_title = f"watching {name}" if name in self.residents else f"ask {name}"
             if not self.query_one("#right").has_class("hidden"):  # never toggle: only m does that
                 self.refresh_map(force=True)
 
@@ -326,6 +341,19 @@ def make_app(here: str | None = None):
 
         def on_supervisor_event(self, ev: dict) -> None:
             kind, name = ev.get("ev"), ev.get("name") or "*"
+            if ev.get("resident"):
+                if kind == "trace":
+                    return  # the whole session again, for analysis and the turn view; the stream already has it
+                text = residents.line(ev)
+                if text is not None:
+                    self.say(name, text)
+                if kind == "done":
+                    if ev.get("reply"):
+                        self.last_reply[name] = ev["reply"]
+                    self.say(name, "")
+                if kind in ("started", "done", "resident"):
+                    self.refresh_instances()
+                return
             if kind == "text":
                 self.streamed.add(ev.get("id"))
                 self.say(name, ev.get("text") or "")
@@ -410,6 +438,9 @@ def make_app(here: str | None = None):
                 self.select(names[(i + step) % len(names)])
 
         def check_action(self, action: str, parameters) -> bool | None:
+            if action in ("interrupt", "renew", "toggle", "map_recall", "map_loud", "map_fork") \
+                    and self.selected in self.residents:
+                return False  # watch-only
             if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit", "yank",
                           "yank_code", "map_filter", "map_recall", "map_loud", "map_fork") \
                     and isinstance(self.focused, AskBox):
@@ -432,6 +463,9 @@ def make_app(here: str | None = None):
         def on_ask_box_sent(self, event: AskBox.Sent) -> None:
             text = event.text.strip()
             if not text or not self.selected:
+                return
+            if self.selected in self.residents:
+                self.notify(f"{self.selected} is watch-only: talk to it where it lives", severity="warning")
                 return
             self.say(self.selected, f"> {text}")
             self.ask(self.selected, text)
@@ -506,6 +540,12 @@ def make_app(here: str | None = None):
         # ---- the context map ----
         def refresh_map(self, force: bool = False) -> None:
             if not self.selected:
+                return
+            if self.selected in self.residents:
+                self.query_one("#maphead", Static).update("a resident's context is its vessel's: no map here")
+                self.query_one("#maptree", Tree).clear()
+                self.query_one("#mapdetail", Static).update("")
+                self.map_data, self.map_sig = {}, None
                 return
             r = request({"op": "map", "name": self.selected})
             if not r.get("ok"):
