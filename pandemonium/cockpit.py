@@ -44,6 +44,7 @@ The stream (middle): what you asked, its tool calls as they happen, and its repl
 Waiting on you (top right): tool calls from every instance that need a person, with the reason.
   Nobody answers in 10 minutes and it's denied.
 Context map (bottom right): the selected instance's pages; loud ones stay pointers.
+t        the selected one's recent turns: pick one to see remembered / used / did (Esc closes)
 Residents (marked "watch"): daemon-core daemons their own vessels run, followed live, watch-only.
   You see as much of their sessions as their own rules allow; a withheld part says how big and why.
 
@@ -87,6 +88,7 @@ def make_app(here: str | None = None):
     from textual.message import Message
     from textual.widgets import Footer, ListItem, ListView, Label, Log, Static, TextArea, Tree
     from . import mapview as mv
+    from . import turns as tn
 
     class Confirm(ModalScreen):
         CSS = "Confirm { align: center middle; } #confirm { width: 70; border: round $warning; padding: 1 2; }"
@@ -135,6 +137,52 @@ def make_app(here: str | None = None):
         def compose(self) -> ComposeResult:
             yield Static(HELP, id="help")
 
+    class Turns(ModalScreen):
+        """Select a turn: its remembered / used / did, side by side (turns.py)."""
+        CSS = """
+        Turns { align: center middle; }
+        #turnsbox { width: 96%; height: 92%; border: round $accent; }
+        #turnlist { height: 9; border-bottom: solid $accent; }
+        #cols { height: 1fr; }
+        .col { width: 1fr; height: 1fr; border-left: solid $accent; padding: 0 1; }
+        #turnnote { height: auto; color: $text-muted; }
+        """
+        BINDINGS = [Binding("escape,t,q", "app.pop_screen", "close")]
+
+        def __init__(self, name: str, reply: dict):
+            super().__init__()
+            self.who, self.turns = name, list(reply.get("turns") or [])
+            self.note = reply.get("note") or ("" if reply.get("ok") else str(reply.get("error") or ""))
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="turnsbox"):
+                yield Static(self.note or f"{len(self.turns)} recent turns · ↑↓ pick · Esc closes", id="turnnote")
+                yield ListView(*[ListItem(Label(tn.label(t))) for t in self.turns], id="turnlist")
+                with Horizontal(id="cols"):
+                    for key in ("remembered", "used", "did"):
+                        with VerticalScroll(classes="col") as box:
+                            box.border_title = key
+                            yield Static("", id=f"col-{key}")
+
+        def on_mount(self) -> None:
+            self.query_one("#turnsbox").border_title = f"{self.who}: select a turn"
+            if self.turns:
+                self.query_one("#turnlist", ListView).index = 0
+                self.show(0)
+            else:
+                self.query_one("#col-did", Static).update("no turns recorded yet")
+
+        def show(self, i: int) -> None:
+            from rich.text import Text
+            t = self.turns[i]
+            for key, fn in (("remembered", tn.remembered_text), ("used", tn.used_text), ("did", tn.did_text)):
+                self.query_one(f"#col-{key}", Static).update(Text(fn(t)))
+
+        def on_list_view_highlighted(self, event) -> None:
+            lv = self.query_one("#turnlist", ListView)
+            if lv.index is not None and 0 <= lv.index < len(self.turns):
+                self.show(lv.index)
+
     class Cockpit(App):
         CSS = """
         #left { width: 30; border: round $accent; }
@@ -163,6 +211,7 @@ def make_app(here: str | None = None):
             Binding("f", "map_filter", "map filter", show=False), Binding("R", "map_recall", "recall", show=False),
             Binding("L", "map_loud", "mark loud", show=False), Binding("X", "map_fork", "reincarnate before",
                                                                          show=False),
+            Binding("t", "turns", "turns"),
             Binding("y", "yank", "copy reply"), Binding("Y", "yank_code", "copy code", show=False),
             Binding("question_mark", "help", "help"), Binding("q", "quit", "quit"),
             Binding("escape", "leave_ask", "leave the ask box", show=False),
@@ -441,7 +490,7 @@ def make_app(here: str | None = None):
             if action in ("interrupt", "renew", "toggle", "map_recall", "map_loud", "map_fork") \
                     and self.selected in self.residents:
                 return False  # watch-only
-            if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit", "yank",
+            if action in ("allow", "deny", "interrupt", "renew", "toggle", "map", "help", "quit", "yank", "turns",
                           "yank_code", "map_filter", "map_recall", "map_loud", "map_fork") \
                     and isinstance(self.focused, AskBox):
                 return False
@@ -523,6 +572,10 @@ def make_app(here: str | None = None):
             me = next((i for i in r.get("instances", []) if i["name"] == self.selected), {})
             request({"op": "stop" if me.get("running") else "start", "name": self.selected})
             self.refresh_instances()
+
+        def action_turns(self) -> None:
+            if self.selected:
+                self.push_screen(Turns(self.selected, request({"op": "turns", "name": self.selected, "n": 30})))
 
         def action_map(self) -> None:
             """m: hide the right column for a full-width stream, or bring it back (and refresh the map)."""

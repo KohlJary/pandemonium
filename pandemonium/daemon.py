@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import bus, owners, pickup, registry, residents, trace, wire
+from . import bus, owners, pickup, registry, residents, trace, turns, wire
 
 PERM_TIMEOUT = float(os.environ.get("PANDEMONIUM_PERM_TIMEOUT", "600"))
 BACKOFF = (1, 2, 5, 15, 60)
@@ -811,6 +811,18 @@ class Supervisor:
         elif op == "pages":
             inst = self.get(str(req.get("name")))
             say({"ok": True, "pages": await asyncio.to_thread(page_table, inst)})
+        elif op == "turns":
+            name, n = str(req.get("name") or ""), max(1, min(int(req.get("n") or 20), 100))
+            if name in self.residents:
+                try:
+                    out = await asyncio.to_thread(turns.resident, self.residents[name].spec, n)
+                except Exception as e:
+                    say({"ok": False, "error": residents.why_failed(e)})
+                    return False
+                say({"ok": True, "resident": True, **out})
+            else:
+                self.get(name)
+                say({"ok": True, "turns": await asyncio.to_thread(turns.familiar, name, n)})
         elif op == "perms":
             say({"ok": True, "perms": [{"pid": k, **{x: v for x, v in p.items() if x != "timer"}}
                                        for k, p in self.perms.items()]})

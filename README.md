@@ -142,6 +142,14 @@ which (`"tier"`). "A house of daemons" stays the loose pitch.
   chars · redacted by the daemon's policy: private"). Nobody asks a resident anything, starts it or
   stops it from here: its vessel runs it. Nothing is stored and the token never reaches a client.
   Following starts from now. Tested against the vessel's real route on a synthetic daemon.
+- **Select a turn** (`t` in the cockpit, or `pan turns NAME [N] [--jsonl]`): the selected
+  instance's or resident's recent turns, and for each one three columns. *Remembered*: what went into
+  its context, by section, with the items noted there. *Used*: which of those it drew on. That column
+  isn't computed yet, and it says why instead of guessing. *Did*: every tool call in order, marked
+  message, write or tool, then how the turn ended. A resident's columns come from its vessel, shaped
+  by its own rules, so a withheld part stays withheld and shows the reason. A familiar's come from its
+  own saved turn traces, which keep context as sections and paths, not text. `--jsonl` is the export
+  for analysis, one turn per line.
 
 ```
 pip install -e .              # Python 3.10+, a logged-in Claude Code, and Daedalus for the pages

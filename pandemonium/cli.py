@@ -8,6 +8,8 @@
   pan interrupt NAME
   pan reincarnate NAME       next ask starts a fresh session seeded with this one's page table
   pan pages NAME             the instance's context map
+  pan turns NAME [N] [--jsonl]   its last N turns as remembered / used / did; --jsonl is the export, one turn
+                             per line (a resident's come from its vessel, as its own rules allow)
   pan policy NAME [locked|safe|nobrakes|default]   show NAME's policy and the presets, or install one
                              (default removes the file: safe)
   pan perms                  tool calls waiting on a person, from any instance
@@ -156,6 +158,21 @@ def main(argv=None) -> int:
         r = one({"op": "pages", "name": a[1]})
         print(r.get("pages") if r.get("ok") else f"pan: {r.get('error')}")
         return 0 if r.get("ok") else 1
+    if cmd == "turns" and len(a) >= 2:
+        rest = [x for x in a[2:] if x != "--jsonl"]
+        r = one({"op": "turns", "name": a[1], "n": int(rest[0]) if rest and rest[0].isdigit() else 20})
+        if not r.get("ok"):
+            print(f"pan: {r.get('error')}", file=sys.stderr)
+            return 1
+        from . import turns as tn
+        if "--jsonl" in a:
+            sys.stdout.write(tn.export_jsonl(r.get("turns") or []))
+            return 0
+        if r.get("note"):
+            print(r["note"])
+        for t in r.get("turns") or []:
+            print(tn.label(t))
+        return 0
     if cmd in ("start", "stop", "restart", "interrupt", "reincarnate") and len(a) == 2:
         r = one({"op": "renew" if cmd == "reincarnate" else cmd, "name": a[1]})
     elif cmd == "ask" and len(a) >= 3:

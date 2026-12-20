@@ -21,6 +21,8 @@ class Vessel:
     def __init__(self):
         self.answers = []  # dicts, popped one per poll; when empty: `default`, or no events at the same head
         self.default = None
+        self.columns = []  # what /record/traces/columns returns as "turns"
+        self.seen_columns = []
         self.head = 0
         self.seen = []  # (after, wait, viewer) per poll
         me = self
@@ -32,7 +34,7 @@ class Vessel:
             def do_GET(self):
                 u = urlparse(self.path)
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
-                if u.path != "/record/traces/live":
+                if u.path not in ("/record/traces/live", "/record/traces/columns"):
                     self.send_response(404)
                     self.end_headers()
                     return
@@ -40,6 +42,13 @@ class Vessel:
                     self.send_response(401)
                     self.end_headers()
                     self.wfile.write(b'{"detail": "A record token is required"}')
+                    return
+                if u.path == "/record/traces/columns":
+                    me.seen_columns.append(q)
+                    body = json.dumps({"schema": "house.turn-columns/1", "turns": me.columns}).encode()
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 me.seen.append((int(q["after"]), float(q["wait"]), q["viewer"]))
                 out = me.answers.pop(0) if me.answers else (me.default or {"events": [], "head": me.head})
