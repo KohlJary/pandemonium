@@ -3,7 +3,8 @@
 The same house.turn-columns/1 shape daemon-core's vessel serves (cass-vessel backend/turn_columns.py):
 
 - remembered: what went into the context, by section, with the items noted in it.
-- used: which of those the turn drew on. Not computed, and the column says why, never guesses.
+- used: which of those the turn drew on, by wording, when the daemon's vessel marks it (lever
+  used_marks); otherwise not computed, and the column says why, never guesses.
 - did: every tool call in order, each marked message, write or tool, with what the reader may see of it;
   then how the turn ended.
 
@@ -142,8 +143,20 @@ def used_text(t: dict) -> str:
         return f"[{u['withheld']}]"
     if not u.get("computed"):
         return u.get("why") or "not computed"
-    marks = [f"{m.get('id')} ({m.get('method')})" for m in u.get("marks") or []]
-    return "\n".join(marks) or "drew on nothing it was given (by this method)"
+    lines = [u.get("label") or "Drew on"]
+    for m in u.get("marks") or []:
+        ov = m.get("overlap") or {}
+        where = ", ".join(ov.get("where") or [])
+        run = f", {ov['longest_run_words']} words" if ov.get("longest_run_words") else ""
+        lines.append(f"  {m.get('source') or '?'} {m.get('id') or ''} ({m.get('method')}{run}"
+                     f"{': ' + where if where else ''})")
+    if not u.get("marks"):
+        lines.append("  nothing marked")
+    if u.get("hidden_marks"):
+        lines.append(f"  [{u['hidden_marks']} more, in tool input withheld from you]")
+    # An item with no mark isn't "unused": the method misses paraphrase (the vessel says so).
+    lines.append(f"unmarked: {u.get('unmarked') or 'no sign in the output'}")
+    return "\n".join(lines)
 
 
 def did_text(t: dict) -> str:

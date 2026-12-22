@@ -132,3 +132,17 @@ def test_t_opens_the_turn_view_in_the_cockpit(env, vessel):  # noqa: F811
     finally:
         asyncio.run_coroutine_threadsafe(down(sup, task), loop).result(10)
         loop.call_soon_threadsafe(loop.stop)
+
+
+def test_used_shows_each_mark_where_it_was_and_never_says_unused():
+    t = {"used": {"computed": True, "label": "Drew on (by wording)", "hidden_marks": 1,
+                  "unmarked": "no sign in the output (paraphrase isn't caught)",
+                  "marks": [{"source": "memory", "id": "m1", "method": "overlap",
+                             "overlap": {"where": ["step:1", "tool:write_file"], "longest_run_words": 9}}]}}
+    out = turns.used_text(t)
+    assert out.splitlines()[0] == "Drew on (by wording)"
+    assert "memory m1 (overlap, 9 words: step:1, tool:write_file)" in out
+    assert "1 more, in tool input withheld" in out and "unused" not in out
+    empty = turns.used_text({"used": {"computed": True, "marks": []}})
+    assert "nothing marked" in empty and "no sign in the output" in empty
+    assert turns.used_text({"used": {"computed": False, "why": "not computed: lever off"}}) == "not computed: lever off"
